@@ -37,8 +37,12 @@ import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.VideoFile
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -104,6 +108,11 @@ fun VideoLoaderScreen(
     onUpdateEngine: () -> Unit,
     onCookiesSaved: (Int) -> Unit,
     onCookiesCleared: () -> Unit,
+    onToggleAutoCheckUpdates: (Boolean) -> Unit,
+    onCheckAppUpdate: () -> Unit,
+    onDownloadAndInstallUpdate: () -> Unit,
+    onCancelAppUpdate: () -> Unit,
+    onOpenGitHubRepo: () -> Unit,
     onOpenItem: (DownloadedItem) -> Unit,
     onShareItem: (DownloadedItem) -> Unit,
     onRemoveHistoryItem: (String) -> Unit,
@@ -206,6 +215,22 @@ fun VideoLoaderScreen(
                         )
                     }
                 )
+                NavigationBarItem(
+                    selected = selectedTab == 2,
+                    onClick = { selectedTab = 2 },
+                    icon = {
+                        BadgedBox(
+                            badge = {
+                                if (uiState.updateState.availableUpdate != null) {
+                                    Badge()
+                                }
+                            }
+                        ) {
+                            Icon(Icons.Default.Settings, contentDescription = null)
+                        }
+                    },
+                    label = { Text("Настройки") }
+                )
             }
         }
     ) { innerPadding ->
@@ -214,8 +239,8 @@ fun VideoLoaderScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
-            if (selectedTab == 0) {
-                DownloadTabContent(
+            when (selectedTab) {
+                0 -> DownloadTabContent(
                     uiState = uiState,
                     onUrlChanged = onUrlChanged,
                     onClearUrl = onClearUrl,
@@ -225,15 +250,28 @@ fun VideoLoaderScreen(
                     onCancelDownload = onCancelDownload,
                     onUpdateEngine = onUpdateEngine,
                     onOpenLoginDialog = { showLoginDialog = true },
+                    onOpenSettingsForUpdate = { selectedTab = 2 },
                     onOpenItem = onOpenItem,
                     onShareItem = onShareItem
                 )
-            } else {
-                HistoryTabContent(
+
+                1 -> HistoryTabContent(
                     history = history,
                     onOpenItem = onOpenItem,
                     onShareItem = onShareItem,
                     onRemoveItem = onRemoveHistoryItem
+                )
+
+                else -> SettingsTabContent(
+                    uiState = uiState,
+                    onToggleAutoCheck = onToggleAutoCheckUpdates,
+                    onCheckAppUpdate = onCheckAppUpdate,
+                    onDownloadAndInstallUpdate = onDownloadAndInstallUpdate,
+                    onCancelAppUpdate = onCancelAppUpdate,
+                    onUpdateEngine = onUpdateEngine,
+                    onOpenLoginDialog = { showLoginDialog = true },
+                    onClearCookies = onCookiesCleared,
+                    onOpenGitHubRepo = onOpenGitHubRepo
                 )
             }
         }
@@ -252,6 +290,7 @@ private fun DownloadTabContent(
     onCancelDownload: () -> Unit,
     onUpdateEngine: () -> Unit,
     onOpenLoginDialog: () -> Unit,
+    onOpenSettingsForUpdate: () -> Unit,
     onOpenItem: (DownloadedItem) -> Unit,
     onShareItem: (DownloadedItem) -> Unit
 ) {
@@ -265,6 +304,46 @@ private fun DownloadTabContent(
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
+        // Optional update banner if a newer GitHub release is available
+        uiState.updateState.availableUpdate?.let { release ->
+            Card(
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.primaryContainer
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onOpenSettingsForUpdate() }
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.SystemUpdate,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Доступно обновление ${release.versionTag}",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                        Text(
+                            text = "Нажмите, чтобы обновить приложение прямо с GitHub",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+
         // Supported platforms strip
         PlatformBadgesRow(activePlatform = uiState.detectedPlatform)
 

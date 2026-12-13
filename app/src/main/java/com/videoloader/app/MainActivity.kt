@@ -53,6 +53,11 @@ class MainActivity : ComponentActivity() {
                     onUpdateEngine = viewModel::updateYtDlpEngine,
                     onCookiesSaved = viewModel::onCookiesSaved,
                     onCookiesCleared = viewModel::onCookiesCleared,
+                    onToggleAutoCheckUpdates = viewModel::setAutoCheckUpdates,
+                    onCheckAppUpdate = { viewModel.checkForAppUpdate(silent = false) },
+                    onDownloadAndInstallUpdate = viewModel::downloadAndInstallAppUpdate,
+                    onCancelAppUpdate = viewModel::cancelAppUpdateDownload,
+                    onOpenGitHubRepo = ::openGitHubRepo,
                     onOpenItem = ::openMediaItem,
                     onShareItem = ::shareMediaItem,
                     onRemoveHistoryItem = viewModel::removeHistoryItem,
@@ -60,6 +65,11 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        viewModel.onHostResumed()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -112,6 +122,13 @@ class MainActivity : ComponentActivity() {
             startActivity(Intent.createChooser(viewIntent, "Открыть с помощью"))
         }.onFailure {
             Toast.makeText(this, "Не удалось открыть файл (возможно, он был удалён)", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun openGitHubRepo() {
+        val url = "https://github.com/${BuildConfig.GITHUB_REPO}"
+        runCatching {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
         }
     }
 

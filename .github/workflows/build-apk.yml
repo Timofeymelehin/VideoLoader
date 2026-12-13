@@ -6,6 +6,9 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -31,8 +34,42 @@ jobs:
       - name: Build Debug APK
         run: ./gradlew assembleDebug
 
+      - name: Extract app version and prepare APK
+        id: meta
+        run: |
+          VERSION_NAME=$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts | head -n1)
+          VERSION_CODE=$(grep -oP 'versionCode\s*=\s*\K\d+' app/build.gradle.kts | head -n1)
+          APK_NAME="VideoLoader-v${VERSION_NAME}.apk"
+          cp app/build/outputs/apk/debug/app-debug.apk "${APK_NAME}"
+          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "tag=v${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "apk_name=${APK_NAME}" >> "$GITHUB_OUTPUT"
+
       - name: Upload Debug APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: VideoLoader-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: ${{ steps.meta.outputs.apk_name }}
+
+      - name: Publish GitHub Release for in-app updates
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          APK="${{ steps.meta.outputs.apk_name }}"
+          VER="${{ steps.meta.outputs.version_name }}"
+          CODE="${{ steps.meta.outputs.version_code }}"
+          COMMIT_MSG=$(git log -1 --pretty=%B)
+          NOTES=$(printf "%s\n\nversionCode: %s" "${COMMIT_MSG}" "${CODE}")
+
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" "${APK}" --clobber
+            gh release edit "${TAG}" --title "VideoLoader ${TAG} (build ${CODE})" --notes "${NOTES}"
+          else
+            gh release create "${TAG}" "${APK}" \
+              --title "VideoLoader ${TAG} (build ${CODE})" \
+              --notes "${NOTES}" \
+              --latest
+          fi
