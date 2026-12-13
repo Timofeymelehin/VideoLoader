@@ -53,6 +53,7 @@ class MainActivity : ComponentActivity() {
                     onUpdateEngine = viewModel::updateYtDlpEngine,
                     onCookiesSaved = viewModel::onCookiesSaved,
                     onCookiesCleared = viewModel::onCookiesCleared,
+                    onToggleTurboDownload = viewModel::setTurboDownloadEnabled,
                     onToggleAutoCheckUpdates = viewModel::setAutoCheckUpdates,
                     onCheckAppUpdate = { viewModel.checkForAppUpdate(silent = false) },
                     onDownloadAndInstallUpdate = viewModel::downloadAndInstallAppUpdate,

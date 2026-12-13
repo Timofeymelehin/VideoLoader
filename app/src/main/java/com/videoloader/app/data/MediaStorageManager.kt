@@ -82,7 +82,7 @@ object MediaStorageManager {
         try {
             resolver.openOutputStream(targetUri)?.use { output ->
                 sourceFile.inputStream().use { input ->
-                    input.copyTo(output, bufferSize = 64 * 1024)
+                    input.copyTo(output, bufferSize = 256 * 1024)
                 }
             } ?: throw IOException("Не удалось открыть поток записи в MediaStore")
 

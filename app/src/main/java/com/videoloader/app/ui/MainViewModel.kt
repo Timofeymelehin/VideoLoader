@@ -8,6 +8,7 @@ import androidx.lifecycle.viewModelScope
 import com.videoloader.app.VideoLoaderApp
 import com.videoloader.app.domain.PlatformDetector
 import com.videoloader.app.engine.CookieStorageManager
+import com.videoloader.app.engine.ProgressParser
 import com.videoloader.app.model.DownloadQuality
 import com.videoloader.app.model.DownloadedItem
 import com.videoloader.app.model.VideoPlatform
@@ -57,6 +58,7 @@ data class MainUiState(
     val activeDownload: DownloadProgressState? = null,
     val lastCompletedItem: DownloadedItem? = null,
     val isUpdatingEngine: Boolean = false,
+    val turboDownloadEnabled: Boolean = true,
     val hasSavedCookies: Boolean = false,
     val is403Error: Boolean = false,
     val errorMessage: String? = null,
@@ -73,6 +75,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _uiState = MutableStateFlow(
         MainUiState(
+            turboDownloadEnabled = settingsPrefs.getBoolean(KEY_TURBO_DOWNLOAD, true),
             hasSavedCookies = CookieStorageManager.hasSavedCookies(app),
             updateState = AppUpdateUiState(
                 autoCheckUpdates = settingsPrefs.getBoolean(KEY_AUTO_CHECK_UPDATES, true)
@@ -161,6 +164,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 snackbarMessage = "Cookies очищены"
             )
         }
+    }
+
+    fun setTurboDownloadEnabled(enabled: Boolean) {
+        settingsPrefs.edit().putBoolean(KEY_TURBO_DOWNLOAD, enabled).apply()
+        _uiState.update { it.copy(turboDownloadEnabled = enabled) }
     }
 
     fun setAutoCheckUpdates(enabled: Boolean) {
@@ -459,29 +467,38 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     rawUrl = extracted,
                     quality = quality,
                     knownPreview = knownPreview,
+                    turboEnabled = _uiState.value.turboDownloadEnabled,
                     processId = processId
                 ) { progress, eta, line ->
-                    val statusText = buildStatusText(progress, eta, line)
+                    val parsed = ProgressParser.parse(progress, eta, line)
                     _uiState.update { state ->
                         val current = state.activeDownload ?: return@update state
                         state.copy(
                             activeDownload = current.copy(
-                                progressPercent = progress,
-                                etaSeconds = eta,
-                                statusLine = statusText
+                                progressPercent = if (parsed.progressPercent >= 0f) {
+                                    parsed.progressPercent
+                                } else {
+                                    current.progressPercent
+                                },
+                                etaSeconds = parsed.etaSeconds,
+                                statusLine = parsed.statusText
                             )
                         )
                     }
 
                     val now = SystemClock.elapsedRealtime()
-                    if (now - lastNotificationUpdateMs >= 500L || progress >= 100f) {
+                    if (now - lastNotificationUpdateMs >= 500L || parsed.progressPercent >= 100f) {
                         lastNotificationUpdateMs = now
-                        val intProgress = if (progress >= 0f) progress.toInt().coerceIn(0, 100) else -1
+                        val intProgress = if (parsed.progressPercent >= 0f) {
+                            parsed.progressPercent.toInt().coerceIn(0, 100)
+                        } else {
+                            -1
+                        }
                         DownloadForegroundService.updateProgress(
                             context = app,
                             title = initialTitle,
                             progress = intProgress,
-                            statusText = statusText
+                            statusText = parsed.statusText
                         )
                     }
                 }
@@ -555,24 +572,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(snackbarMessage = null) }
     }
 
-    private fun buildStatusText(progress: Float, etaSeconds: Long, rawLine: String): String {
-        val trimmed = rawLine.trim()
-        return when {
-            trimmed.startsWith("Получение") ||
-                trimmed.startsWith("Сохранение") ||
-                trimmed.startsWith("Обход") ||
-                trimmed.startsWith("Обновляю") -> trimmed
-            trimmed.contains("[Merger]", ignoreCase = true) ||
-                trimmed.contains("[ExtractAudio]", ignoreCase = true) ||
-                trimmed.contains("ffmpeg", ignoreCase = true) -> "Обработка и склейка файла (FFmpeg)..."
-            progress in 0f..100f -> {
-                val etaPart = if (etaSeconds > 0L) " • осталось ~${PlatformDetector.formatDuration(etaSeconds)}" else ""
-                "Скачивание: ${progress.toInt()}%$etaPart"
-            }
-            else -> "Загрузка потоков..."
-        }
-    }
-
     private fun isAccessOr403Error(e: Exception): Boolean {
         val msg = e.message.orEmpty()
         return msg.contains("403", ignoreCase = true) ||
@@ -609,5 +608,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     companion object {
         private const val SETTINGS_PREFS = "videoloader_settings"
         private const val KEY_AUTO_CHECK_UPDATES = "auto_check_updates"
+        private const val KEY_TURBO_DOWNLOAD = "turbo_download_enabled"
     }
 }

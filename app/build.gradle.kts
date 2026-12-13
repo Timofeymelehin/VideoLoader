@@ -12,8 +12,8 @@ android {
         applicationId = "com.videoloader.app"
         minSdk = 24
         targetSdk = 35
-        versionCode = 3
-        versionName = "1.2.0"
+        versionCode = 4
+        versionName = "1.3.0"
 
         buildConfigField("String", "GITHUB_REPO", "\"Timofeymelehin/VideoLoader\"")
 
@@ -89,10 +89,11 @@ dependencies {
     // Image loading for video thumbnails
     implementation("io.coil-kt:coil-compose:2.7.0")
 
-    // Embedded yt-dlp + FFmpeg engine for YouTube, VK, OK.ru, Rutube
+    // Embedded yt-dlp + FFmpeg + Aria2c engine for YouTube, VK, OK.ru, Rutube
     val youtubedlAndroidVersion = "0.18.1"
     implementation("io.github.junkfood02.youtubedl-android:library:$youtubedlAndroidVersion")
     implementation("io.github.junkfood02.youtubedl-android:ffmpeg:$youtubedlAndroidVersion")
+    implementation("io.github.junkfood02.youtubedl-android:aria2c:$youtubedlAndroidVersion")
 
     testImplementation("junit:junit:4.13.2")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")

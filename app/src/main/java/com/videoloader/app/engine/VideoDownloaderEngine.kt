@@ -7,10 +7,13 @@ import com.videoloader.app.model.DownloadQuality
 import com.videoloader.app.model.DownloadedItem
 import com.videoloader.app.model.VideoPlatform
 import com.videoloader.app.model.VideoPreview
+import com.yausername.aria2c.Aria2c
 import com.yausername.ffmpeg.FFmpeg
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -27,6 +30,9 @@ class VideoDownloaderEngine(private val appContext: Context) {
     private var initialized = false
 
     @Volatile
+    private var aria2cReady = false
+
+    @Volatile
     private var updatedThisSession = false
 
     suspend fun ensureInitialized() {
@@ -36,6 +42,10 @@ class VideoDownloaderEngine(private val appContext: Context) {
             withContext(Dispatchers.IO) {
                 YoutubeDL.getInstance().init(appContext)
                 FFmpeg.getInstance().init(appContext)
+                aria2cReady = runCatching {
+                    Aria2c.getInstance().init(appContext)
+                    true
+                }.getOrDefault(false)
                 initialized = true
             }
         }
@@ -57,18 +67,28 @@ class VideoDownloaderEngine(private val appContext: Context) {
         }
     }
 
+    /**
+     * Fetches preview metadata. Uses direct HTTP oEmbed/OpenGraph first (~0.2-0.5s),
+     * falling back to yt-dlp only when needed.
+     */
     suspend fun fetchVideoInfo(rawUrl: String): VideoPreview = withContext(Dispatchers.IO) {
-        ensureInitialized()
         val url = PlatformDetector.extractUrl(rawUrl)
             ?: throw IllegalArgumentException("Некорректная ссылка")
         val platform = PlatformDetector.detectPlatform(url)
 
-        val profiles = buildRequestProfiles(platform)
+        // 1. Instant HTTP preview (~0.2-0.5s) without launching Python/yt-dlp
+        FastPreviewFetcher.tryFetch(url)?.let { return@withContext it }
+
+        // 2. Fallback to yt-dlp metadata extraction
+        ensureInitialized()
+        val profiles = buildRequestProfiles(platform, turboEnabled = false)
         var lastError: Exception? = null
 
         for ((index, profile) in profiles.withIndex()) {
             try {
-                val request = buildBaseRequest(url, platform, profile)
+                val request = buildBaseRequest(url, platform, profile).apply {
+                    addOption("--no-check-formats")
+                }
                 val info = YoutubeDL.getInstance().getInfo(request)
                 val title = info.title?.takeIf { it.isNotBlank() } ?: "Видео (${platform.displayName})"
                 val uploader = info.uploader?.takeIf { it.isNotBlank() } ?: platform.displayName
@@ -99,106 +119,129 @@ class VideoDownloaderEngine(private val appContext: Context) {
         rawUrl: String,
         quality: DownloadQuality,
         knownPreview: VideoPreview?,
+        turboEnabled: Boolean,
         processId: String,
         onProgress: (progressPercent: Float, etaSeconds: Long, statusLine: String) -> Unit
     ): DownloadedItem = withContext(Dispatchers.IO) {
-        ensureInitialized()
         val url = PlatformDetector.extractUrl(rawUrl)
             ?: throw IllegalArgumentException("Некорректная ссылка")
         val platform = PlatformDetector.detectPlatform(url)
 
-        val preview = knownPreview?.takeIf { it.url == url } ?: runCatching {
-            onProgress(-1f, 0L, "Получение информации о видео...")
-            fetchVideoInfo(url)
-        }.getOrNull()
-
-        val stagingDir = File(appContext.cacheDir, "dl_$processId").apply {
-            deleteRecursively()
-            mkdirs()
-        }
-
-        val profiles = buildRequestProfiles(platform)
-        var lastError: Exception? = null
-        var succeeded = false
-
-        try {
-            for ((index, profile) in profiles.withIndex()) {
-                stagingDir.listFiles()?.forEach { it.deleteRecursively() }
-
-                if (index > 0) {
-                    onProgress(-1f, 0L, "Обход ошибки 403 (способ ${index + 1}/${profiles.size})...")
-                }
-
-                try {
-                    val request = buildDownloadRequest(
-                        url = url,
-                        platform = platform,
-                        profile = profile,
-                        quality = quality,
-                        stagingDir = stagingDir
-                    )
-
-                    YoutubeDL.getInstance().execute(request, processId) { progress, etaInSeconds, line ->
-                        onProgress(progress, etaInSeconds, line)
-                    }
-                    succeeded = true
-                    break
-                } catch (e: InterruptedException) {
-                    throw e
-                } catch (e: Exception) {
-                    lastError = e
-                    if (isCancelledError(e)) throw e
-
-                    if (isHttp403OrExtractorError(e) && !updatedThisSession) {
-                        onProgress(-1f, 0L, "Обновляю движок yt-dlp для обхода 403...")
-                        runCatching { updateEngineInternal(force = true) }
-                    }
-
-                    if (!isRetryableError(e)) break
-                }
+        // Start fast preview lookup in parallel so we NEVER block download startup
+        coroutineScope {
+            val fastPreviewDeferred = if (knownPreview?.url == url) {
+                null
+            } else {
+                async { FastPreviewFetcher.tryFetch(url) }
             }
 
-            if (!succeeded) {
-                throw lastError ?: IOException("Ошибка загрузки видео")
+            onProgress(-1f, 0L, "Запуск загрузки (${platform.displayName})...")
+            ensureInitialized()
+
+            val stagingDir = File(appContext.cacheDir, "dl_$processId").apply {
+                deleteRecursively()
+                mkdirs()
             }
 
-            val downloadedFile = stagingDir.listFiles()
-                ?.filter { file ->
-                    file.isFile &&
-                        file.length() > 0L &&
-                        !file.name.endsWith(".part") &&
-                        !file.name.endsWith(".ytdl") &&
-                        !file.name.endsWith(".temp")
+            val profiles = buildRequestProfiles(platform, turboEnabled = turboEnabled && aria2cReady)
+            var lastError: Exception? = null
+            var succeeded = false
+            var printedTitle: String? = null
+
+            try {
+                for ((index, profile) in profiles.withIndex()) {
+                    stagingDir.listFiles()?.forEach { it.deleteRecursively() }
+
+                    if (index > 0) {
+                        onProgress(-1f, 0L, "Обход ограничения (способ ${index + 1}/${profiles.size})...")
+                    }
+
+                    try {
+                        val request = buildDownloadRequest(
+                            url = url,
+                            platform = platform,
+                            profile = profile,
+                            quality = quality,
+                            stagingDir = stagingDir
+                        )
+
+                        YoutubeDL.getInstance().execute(request, processId) { progress, etaInSeconds, line ->
+                            if (line.startsWith(TITLE_PREFIX)) {
+                                val parsed = line.removePrefix(TITLE_PREFIX).trim()
+                                if (parsed.isNotEmpty() && parsed != "NA") {
+                                    printedTitle = parsed
+                                }
+                            } else {
+                                onProgress(progress, etaInSeconds, line)
+                            }
+                        }
+                        succeeded = true
+                        break
+                    } catch (e: InterruptedException) {
+                        throw e
+                    } catch (e: Exception) {
+                        lastError = e
+                        if (isCancelledError(e)) throw e
+
+                        if (isHttp403OrExtractorError(e) && !updatedThisSession) {
+                            onProgress(-1f, 0L, "Обновляю движок yt-dlp для обхода 403...")
+                            runCatching { updateEngineInternal(force = true) }
+                        }
+
+                        if (!isRetryableError(e)) break
+                    }
                 }
-                ?.maxByOrNull { it.length() }
-                ?: throw IOException("Не удалось найти итоговый файл после загрузки")
 
-            onProgress(100f, 0L, "Сохранение в память телефона...")
+                if (!succeeded) {
+                    throw lastError ?: IOException("Ошибка загрузки видео")
+                }
 
-            val resolvedTitle = preview?.title ?: "Видео_${platform.shortName}_${System.currentTimeMillis()}"
-            val saved = MediaStorageManager.saveToPhoneStorage(
-                context = appContext,
-                sourceFile = downloadedFile,
-                desiredTitle = resolvedTitle,
-                isAudioOnly = quality.isAudioOnly
-            )
+                val downloadedFile = stagingDir.listFiles()
+                    ?.filter { file ->
+                        file.isFile &&
+                            file.length() > 0L &&
+                            !file.name.endsWith(".part") &&
+                            !file.name.endsWith(".ytdl") &&
+                            !file.name.endsWith(".aria2") &&
+                            !file.name.endsWith(".temp")
+                    }
+                    ?.maxByOrNull { it.length() }
+                    ?: throw IOException("Не удалось найти итоговый файл после загрузки")
 
-            DownloadedItem(
-                id = UUID.randomUUID().toString(),
-                title = resolvedTitle,
-                platformName = platform.displayName,
-                qualityLabel = quality.label,
-                isAudioOnly = quality.isAudioOnly,
-                fileName = saved.fileName,
-                contentUri = saved.contentUri.toString(),
-                displayLocation = saved.displayLocation,
-                fileSizeBytes = saved.fileSizeBytes,
-                savedAtMillis = System.currentTimeMillis(),
-                sourceUrl = url,
-                thumbnailUrl = preview?.thumbnailUrl
-            )
-        } finally {
-            stagingDir.deleteRecursively()
+                onProgress(100f, 0L, "Сохранение в память телефона...")
+
+                val preview = knownPreview?.takeIf { it.url == url }
+                    ?: runCatching { fastPreviewDeferred?.await() }.getOrNull()
+
+                val resolvedTitle = printedTitle
+                    ?: preview?.title
+                    ?: "Видео_${platform.shortName}_${System.currentTimeMillis()}"
+
+                val saved = MediaStorageManager.saveToPhoneStorage(
+                    context = appContext,
+                    sourceFile = downloadedFile,
+                    desiredTitle = resolvedTitle,
+                    isAudioOnly = quality.isAudioOnly
+                )
+
+                DownloadedItem(
+                    id = UUID.randomUUID().toString(),
+                    title = resolvedTitle,
+                    platformName = platform.displayName,
+                    qualityLabel = quality.label,
+                    isAudioOnly = quality.isAudioOnly,
+                    fileName = saved.fileName,
+                    contentUri = saved.contentUri.toString(),
+                    displayLocation = saved.displayLocation,
+                    fileSizeBytes = saved.fileSizeBytes,
+                    savedAtMillis = System.currentTimeMillis(),
+                    sourceUrl = url,
+                    thumbnailUrl = preview?.thumbnailUrl
+                )
+            } finally {
+                fastPreviewDeferred?.cancel()
+                stagingDir.deleteRecursively()
+            }
         }
     }
 
@@ -247,53 +290,62 @@ class VideoDownloaderEngine(private val appContext: Context) {
         val name: String,
         val youtubePlayerClients: String? = null,
         val forceIpv4: Boolean = true,
+        val useAria2c: Boolean = false,
         val concurrentFragments: Int = 1,
+        val disableCache: Boolean = false,
         val useFallbackFormat: Boolean = false,
         val extraReferer: String? = null
     )
 
-    private fun buildRequestProfiles(platform: VideoPlatform): List<RequestProfile> {
+    private fun buildRequestProfiles(platform: VideoPlatform, turboEnabled: Boolean): List<RequestProfile> {
+        val fastFragments = if (turboEnabled) 6 else 3
         return when (platform) {
             VideoPlatform.YOUTUBE -> listOf(
+                // Attempt 1: single fast client + Aria2c + cached player JS
                 RequestProfile(
-                    name = "youtube_android_vr",
-                    youtubePlayerClients = "android_vr,tv,web",
+                    name = "youtube_fast_vr",
+                    youtubePlayerClients = "android_vr",
                     forceIpv4 = true,
-                    concurrentFragments = 1
+                    useAria2c = turboEnabled,
+                    concurrentFragments = fastFragments,
+                    disableCache = false
                 ),
+                // Attempt 2: fallback client without Aria2c + fresh cache
                 RequestProfile(
                     name = "youtube_tv_mweb",
                     youtubePlayerClients = "tv,mweb",
                     forceIpv4 = true,
-                    concurrentFragments = 1
+                    useAria2c = false,
+                    concurrentFragments = 2,
+                    disableCache = true
                 ),
+                // Attempt 3: sdkless/embedded safe mode
                 RequestProfile(
                     name = "youtube_android_sdkless",
                     youtubePlayerClients = "android_sdkless,web_embedded",
                     forceIpv4 = true,
+                    useAria2c = false,
                     concurrentFragments = 1,
-                    useFallbackFormat = true
-                ),
-                RequestProfile(
-                    name = "youtube_default",
-                    youtubePlayerClients = null,
-                    forceIpv4 = false,
-                    concurrentFragments = 1,
+                    disableCache = true,
                     useFallbackFormat = true
                 )
             )
 
             VideoPlatform.VK -> listOf(
                 RequestProfile(
-                    name = "vk_default",
+                    name = "vk_fast",
                     forceIpv4 = true,
-                    concurrentFragments = 1,
+                    useAria2c = turboEnabled,
+                    concurrentFragments = fastFragments,
+                    disableCache = false,
                     extraReferer = "https://vk.com/"
                 ),
                 RequestProfile(
-                    name = "vk_vkvideo",
+                    name = "vk_safe",
                     forceIpv4 = false,
+                    useAria2c = false,
                     concurrentFragments = 1,
+                    disableCache = true,
                     useFallbackFormat = true,
                     extraReferer = "https://vkvideo.ru/"
                 )
@@ -301,15 +353,19 @@ class VideoDownloaderEngine(private val appContext: Context) {
 
             VideoPlatform.OK -> listOf(
                 RequestProfile(
-                    name = "ok_default",
+                    name = "ok_fast",
                     forceIpv4 = true,
-                    concurrentFragments = 1,
+                    useAria2c = turboEnabled,
+                    concurrentFragments = fastFragments,
+                    disableCache = false,
                     extraReferer = "https://ok.ru/"
                 ),
                 RequestProfile(
-                    name = "ok_fallback",
+                    name = "ok_safe",
                     forceIpv4 = false,
+                    useAria2c = false,
                     concurrentFragments = 1,
+                    disableCache = true,
                     useFallbackFormat = true,
                     extraReferer = "https://m.ok.ru/"
                 )
@@ -317,15 +373,19 @@ class VideoDownloaderEngine(private val appContext: Context) {
 
             VideoPlatform.RUTUBE -> listOf(
                 RequestProfile(
-                    name = "rutube_default",
+                    name = "rutube_fast",
                     forceIpv4 = true,
-                    concurrentFragments = 1,
+                    useAria2c = turboEnabled,
+                    concurrentFragments = fastFragments,
+                    disableCache = false,
                     extraReferer = "https://rutube.ru/"
                 ),
                 RequestProfile(
-                    name = "rutube_fallback",
+                    name = "rutube_safe",
                     forceIpv4 = false,
+                    useAria2c = false,
                     concurrentFragments = 1,
+                    disableCache = true,
                     useFallbackFormat = true,
                     extraReferer = "https://rutube.ru/"
                 )
@@ -333,14 +393,18 @@ class VideoDownloaderEngine(private val appContext: Context) {
 
             VideoPlatform.OTHER -> listOf(
                 RequestProfile(
-                    name = "generic_default",
+                    name = "generic_fast",
                     forceIpv4 = true,
-                    concurrentFragments = 1
+                    useAria2c = turboEnabled,
+                    concurrentFragments = fastFragments,
+                    disableCache = false
                 ),
                 RequestProfile(
-                    name = "generic_fallback",
+                    name = "generic_safe",
                     forceIpv4 = false,
+                    useAria2c = false,
                     concurrentFragments = 1,
+                    disableCache = true,
                     useFallbackFormat = true
                 )
             )
@@ -354,11 +418,14 @@ class VideoDownloaderEngine(private val appContext: Context) {
     ): YoutubeDLRequest {
         return YoutubeDLRequest(url).apply {
             addOption("--no-playlist")
-            addOption("--no-cache-dir")
             addOption("--geo-bypass")
             addOption("--no-check-certificates")
-            addOption("--socket-timeout", "30")
+            addOption("--socket-timeout", "20")
             addOption("--user-agent", CHROME_USER_AGENT)
+
+            if (profile.disableCache) {
+                addOption("--no-cache-dir")
+            }
 
             if (profile.forceIpv4) {
                 addOption("--force-ipv4")
@@ -388,10 +455,22 @@ class VideoDownloaderEngine(private val appContext: Context) {
     ): YoutubeDLRequest {
         return buildBaseRequest(url, platform, profile).apply {
             addOption("-o", File(stagingDir, "media.%(ext)s").absolutePath)
+            addOption("--no-simulate")
+            addOption("--print", "before_dl:$TITLE_PREFIX%(title)s")
             addOption("--no-mtime")
-            addOption("--retries", "5")
-            addOption("--fragment-retries", "5")
+            addOption("--retries", "4")
+            addOption("--fragment-retries", "4")
             addOption("--concurrent-fragments", profile.concurrentFragments.toString())
+
+            if (profile.useAria2c) {
+                // Accelerate direct HTTP/HTTPS downloads with 8 parallel connections;
+                // HLS/DASH streams automatically stay on native yt-dlp with --concurrent-fragments 6.
+                addOption("--downloader", "http,https:libaria2c.so")
+                addOption(
+                    "--downloader-args",
+                    "aria2c:-x 8 -s 8 -k 1M --file-allocation=none --summary-interval=1"
+                )
+            }
 
             val selector = if (profile.useFallbackFormat) {
                 if (quality.isAudioOnly) "bestaudio/best" else "best[ext=mp4]/best"
@@ -406,6 +485,7 @@ class VideoDownloaderEngine(private val appContext: Context) {
                 addOption("--audio-quality", "0")
             } else {
                 addOption("--merge-output-format", "mp4")
+                addOption("--postprocessor-args", "Merger:-c copy -movflags +faststart")
             }
         }
     }
@@ -440,6 +520,7 @@ class VideoDownloaderEngine(private val appContext: Context) {
     companion object {
         private const val PREFS_NAME = "videoloader_engine_prefs"
         private const val KEY_LAST_UPDATE_MS = "last_ytdlp_update_ms"
+        private const val TITLE_PREFIX = "__VL_TITLE__:"
         private const val CHROME_USER_AGENT =
             "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
     }

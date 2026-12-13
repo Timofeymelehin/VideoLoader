@@ -108,6 +108,7 @@ fun VideoLoaderScreen(
     onUpdateEngine: () -> Unit,
     onCookiesSaved: (Int) -> Unit,
     onCookiesCleared: () -> Unit,
+    onToggleTurboDownload: (Boolean) -> Unit,
     onToggleAutoCheckUpdates: (Boolean) -> Unit,
     onCheckAppUpdate: () -> Unit,
     onDownloadAndInstallUpdate: () -> Unit,
@@ -264,6 +265,7 @@ fun VideoLoaderScreen(
 
                 else -> SettingsTabContent(
                     uiState = uiState,
+                    onToggleTurboDownload = onToggleTurboDownload,
                     onToggleAutoCheck = onToggleAutoCheckUpdates,
                     onCheckAppUpdate = onCheckAppUpdate,
                     onDownloadAndInstallUpdate = onDownloadAndInstallUpdate,
