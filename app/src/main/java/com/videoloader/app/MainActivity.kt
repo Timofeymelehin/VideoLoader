@@ -51,6 +51,8 @@ class MainActivity : ComponentActivity() {
                     onStartDownload = viewModel::startDownload,
                     onCancelDownload = viewModel::cancelDownload,
                     onUpdateEngine = viewModel::updateYtDlpEngine,
+                    onCookiesSaved = viewModel::onCookiesSaved,
+                    onCookiesCleared = viewModel::onCookiesCleared,
                     onOpenItem = ::openMediaItem,
                     onShareItem = ::shareMediaItem,
                     onRemoveHistoryItem = viewModel::removeHistoryItem,

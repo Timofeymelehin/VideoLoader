@@ -6,6 +6,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.videoloader.app.VideoLoaderApp
 import com.videoloader.app.domain.PlatformDetector
+import com.videoloader.app.engine.CookieStorageManager
 import com.videoloader.app.model.DownloadQuality
 import com.videoloader.app.model.DownloadedItem
 import com.videoloader.app.model.VideoPlatform
@@ -39,6 +40,8 @@ data class MainUiState(
     val activeDownload: DownloadProgressState? = null,
     val lastCompletedItem: DownloadedItem? = null,
     val isUpdatingEngine: Boolean = false,
+    val hasSavedCookies: Boolean = false,
+    val is403Error: Boolean = false,
     val errorMessage: String? = null,
     val snackbarMessage: String? = null
 )
@@ -49,7 +52,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val engine = app.downloaderEngine
     private val historyStore = app.historyStore
 
-    private val _uiState = MutableStateFlow(MainUiState())
+    private val _uiState = MutableStateFlow(
+        MainUiState(hasSavedCookies = CookieStorageManager.hasSavedCookies(app))
+    )
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
 
     val history: StateFlow<List<DownloadedItem>> = historyStore.items.stateIn(
@@ -70,7 +75,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 urlInput = newValue,
                 detectedPlatform = platform,
                 videoPreview = if (keepPreview) state.videoPreview else null,
-                errorMessage = null
+                errorMessage = null,
+                is403Error = false
             )
         }
     }
@@ -90,7 +96,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 urlInput = "",
                 detectedPlatform = null,
                 videoPreview = null,
-                errorMessage = null
+                errorMessage = null,
+                is403Error = false
             )
         }
     }
@@ -99,12 +106,39 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(selectedQuality = quality) }
     }
 
+    fun onCookiesSaved(savedCount: Int) {
+        _uiState.update {
+            it.copy(
+                hasSavedCookies = CookieStorageManager.hasSavedCookies(app),
+                errorMessage = null,
+                is403Error = false,
+                snackbarMessage = if (savedCount > 0) {
+                    "Сохранено cookies: $savedCount. Попробуйте скачать снова"
+                } else {
+                    "Cookies не найдены — убедитесь, что вы вошли в аккаунт"
+                }
+            )
+        }
+    }
+
+    fun onCookiesCleared() {
+        _uiState.update {
+            it.copy(
+                hasSavedCookies = false,
+                snackbarMessage = "Cookies очищены"
+            )
+        }
+    }
+
     fun fetchPreview() {
         val raw = _uiState.value.urlInput
         val extracted = PlatformDetector.extractUrl(raw)
         if (extracted == null || !PlatformDetector.isValidHttpUrl(extracted)) {
             _uiState.update {
-                it.copy(errorMessage = "Вставьте корректную ссылку (YouTube, VK, OK.ru или RuTube)")
+                it.copy(
+                    errorMessage = "Вставьте корректную ссылку (YouTube, VK, OK.ru или RuTube)",
+                    is403Error = false
+                )
             }
             return
         }
@@ -115,7 +149,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     urlInput = extracted,
                     detectedPlatform = PlatformDetector.detectPlatform(extracted),
                     isLoadingInfo = true,
-                    errorMessage = null
+                    errorMessage = null,
+                    is403Error = false
                 )
             }
 
@@ -129,9 +164,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
             } catch (e: Exception) {
+                val is403 = isAccessOr403Error(e)
                 _uiState.update {
                     it.copy(
                         isLoadingInfo = false,
+                        is403Error = is403,
                         errorMessage = formatUserFriendlyError(e)
                     )
                 }
@@ -146,7 +183,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val extracted = PlatformDetector.extractUrl(raw)
         if (extracted == null || !PlatformDetector.isValidHttpUrl(extracted)) {
             _uiState.update {
-                it.copy(errorMessage = "Вставьте ссылку на видео перед скачиванием")
+                it.copy(
+                    errorMessage = "Вставьте ссылку на видео перед скачиванием",
+                    is403Error = false
+                )
             }
             return
         }
@@ -163,6 +203,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     urlInput = extracted,
                     detectedPlatform = platform,
                     errorMessage = null,
+                    is403Error = false,
                     lastCompletedItem = null,
                     activeDownload = DownloadProgressState(
                         processId = processId,
@@ -225,9 +266,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             } catch (e: Exception) {
                 val wasCancelled = _uiState.value.activeDownload == null
+                val is403 = !wasCancelled && isAccessOr403Error(e)
                 _uiState.update {
                     it.copy(
                         activeDownload = null,
+                        is403Error = is403,
                         errorMessage = if (wasCancelled) null else formatUserFriendlyError(e),
                         snackbarMessage = if (wasCancelled) "Загрузка отменена" else null
                     )
@@ -250,7 +293,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun updateYtDlpEngine() {
         if (_uiState.value.isUpdatingEngine) return
         viewModelScope.launch {
-            _uiState.update { it.copy(isUpdatingEngine = true, errorMessage = null) }
+            _uiState.update { it.copy(isUpdatingEngine = true, errorMessage = null, is403Error = false) }
             try {
                 val message = engine.updateEngine()
                 _uiState.update {
@@ -278,7 +321,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun buildStatusText(progress: Float, etaSeconds: Long, rawLine: String): String {
         val trimmed = rawLine.trim()
         return when {
-            trimmed.startsWith("Получение") || trimmed.startsWith("Сохранение") -> trimmed
+            trimmed.startsWith("Получение") ||
+                trimmed.startsWith("Сохранение") ||
+                trimmed.startsWith("Обход") ||
+                trimmed.startsWith("Обновляю") -> trimmed
             trimmed.contains("[Merger]", ignoreCase = true) ||
                 trimmed.contains("[ExtractAudio]", ignoreCase = true) ||
                 trimmed.contains("ffmpeg", ignoreCase = true) -> "Обработка и склейка файла (FFmpeg)..."
@@ -290,9 +336,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun isAccessOr403Error(e: Exception): Boolean {
+        val msg = e.message.orEmpty()
+        return msg.contains("403", ignoreCase = true) ||
+            msg.contains("Forbidden", ignoreCase = true) ||
+            msg.contains("Sign in", ignoreCase = true) ||
+            msg.contains("bot", ignoreCase = true) ||
+            msg.contains("Private video", ignoreCase = true)
+    }
+
     private fun formatUserFriendlyError(e: Exception): String {
         val msg = e.message.orEmpty()
         return when {
+            msg.contains("403", ignoreCase = true) || msg.contains("Forbidden", ignoreCase = true) ->
+                "Сайт вернул ошибку 403 (доступ ограничен). Нажмите «Обновить yt-dlp» или войдите на сайт через «Cookies» ниже (для YouTube также проверьте VPN/сеть)."
             msg.contains("Unable to resolve host", ignoreCase = true) ||
                 msg.contains("Failed to resolve", ignoreCase = true) ||
                 msg.contains("Network is unreachable", ignoreCase = true) ->
@@ -300,13 +357,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             msg.contains("Private video", ignoreCase = true) ||
                 msg.contains("This video is private", ignoreCase = true) ||
                 msg.contains("Sign in", ignoreCase = true) ->
-                "Видео приватное или требует авторизации на сайте."
+                "Видео требует авторизации или подтверждения (не бот). Войдите на сайт через «Cookies» ниже."
             msg.contains("Unsupported URL", ignoreCase = true) ->
                 "Эта ссылка не поддерживается. Проверьте, что ссылка ведёт прямо на видео."
             msg.contains("Video unavailable", ignoreCase = true) ->
                 "Видео недоступно или удалено."
             msg.isNotBlank() ->
-                "Ошибка загрузки: ${msg.lines().lastOrNull { it.isNotBlank() }?.take(180) ?: msg.take(180)}"
+                "Ошибка загрузки: ${msg.lines().lastOrNull { it.isNotBlank() }?.take(200) ?: msg.take(200)}"
             else ->
                 "Произошла неизвестная ошибка. Попробуйте обновить yt-dlp (кнопка сверху)."
         }

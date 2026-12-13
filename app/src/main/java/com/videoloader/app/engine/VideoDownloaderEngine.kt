@@ -5,6 +5,7 @@ import com.videoloader.app.data.MediaStorageManager
 import com.videoloader.app.domain.PlatformDetector
 import com.videoloader.app.model.DownloadQuality
 import com.videoloader.app.model.DownloadedItem
+import com.videoloader.app.model.VideoPlatform
 import com.videoloader.app.model.VideoPreview
 import com.yausername.ffmpeg.FFmpeg
 import com.yausername.youtubedl_android.YoutubeDL
@@ -20,8 +21,13 @@ import java.util.UUID
 class VideoDownloaderEngine(private val appContext: Context) {
 
     private val initMutex = Mutex()
+    private val updateMutex = Mutex()
+
     @Volatile
     private var initialized = false
+
+    @Volatile
+    private var updatedThisSession = false
 
     suspend fun ensureInitialized() {
         if (initialized) return
@@ -35,33 +41,58 @@ class VideoDownloaderEngine(private val appContext: Context) {
         }
     }
 
+    /**
+     * Auto-updates yt-dlp to the latest NIGHTLY build (once per 12h) to prevent HTTP 403
+     * caused by outdated bundled extractors.
+     */
+    suspend fun autoUpdateIfStale() {
+        val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val lastUpdated = prefs.getLong(KEY_LAST_UPDATE_MS, 0L)
+        val twelveHoursMs = 12L * 60L * 60L * 1000L
+        if (System.currentTimeMillis() - lastUpdated < twelveHoursMs) return
+
+        runCatching {
+            updateEngineInternal(force = false)
+            prefs.edit().putLong(KEY_LAST_UPDATE_MS, System.currentTimeMillis()).apply()
+        }
+    }
+
     suspend fun fetchVideoInfo(rawUrl: String): VideoPreview = withContext(Dispatchers.IO) {
         ensureInitialized()
         val url = PlatformDetector.extractUrl(rawUrl)
             ?: throw IllegalArgumentException("Некорректная ссылка")
+        val platform = PlatformDetector.detectPlatform(url)
 
-        val request = YoutubeDLRequest(url).apply {
-            addOption("--no-playlist")
-            addOption("--socket-timeout", "20")
-            addOption("--no-check-certificates")
+        val profiles = buildRequestProfiles(platform)
+        var lastError: Exception? = null
+
+        for ((index, profile) in profiles.withIndex()) {
+            try {
+                val request = buildBaseRequest(url, platform, profile)
+                val info = YoutubeDL.getInstance().getInfo(request)
+                val title = info.title?.takeIf { it.isNotBlank() } ?: "Видео (${platform.displayName})"
+                val uploader = info.uploader?.takeIf { it.isNotBlank() } ?: platform.displayName
+                val duration = info.duration.toLong().coerceAtLeast(0L)
+
+                return@withContext VideoPreview(
+                    url = url,
+                    title = title,
+                    uploader = uploader,
+                    durationSeconds = duration,
+                    thumbnailUrl = info.thumbnail,
+                    platform = platform,
+                    extractor = info.extractor ?: platform.displayName
+                )
+            } catch (e: Exception) {
+                lastError = e
+                if (isHttp403OrExtractorError(e) && !updatedThisSession && index == 0) {
+                    runCatching { updateEngineInternal(force = true) }
+                }
+                if (!isRetryableError(e)) break
+            }
         }
 
-        val info = YoutubeDL.getInstance().getInfo(request)
-        val platform = PlatformDetector.detectPlatform(url)
-        val title = info.title?.takeIf { it.isNotBlank() } ?: "Видео (${platform.displayName})"
-        val uploader = info.uploader?.takeIf { it.isNotBlank() }
-            ?: platform.displayName
-        val duration = info.duration.toLong().coerceAtLeast(0L)
-
-        VideoPreview(
-            url = url,
-            title = title,
-            uploader = uploader,
-            durationSeconds = duration,
-            thumbnailUrl = info.thumbnail,
-            platform = platform,
-            extractor = info.extractor ?: platform.displayName
-        )
+        throw lastError ?: IOException("Не удалось получить информацию о видео")
     }
 
     suspend fun downloadVideo(
@@ -86,29 +117,49 @@ class VideoDownloaderEngine(private val appContext: Context) {
             mkdirs()
         }
 
-        try {
-            val request = YoutubeDLRequest(url).apply {
-                addOption("-o", File(stagingDir, "media.%(ext)s").absolutePath)
-                addOption("-f", quality.formatSelector)
-                addOption("--no-playlist")
-                addOption("--no-mtime")
-                addOption("--retries", "3")
-                addOption("--fragment-retries", "3")
-                addOption("--concurrent-fragments", "4")
-                addOption("--socket-timeout", "30")
-                addOption("--no-check-certificates")
+        val profiles = buildRequestProfiles(platform)
+        var lastError: Exception? = null
+        var succeeded = false
 
-                if (quality.isAudioOnly) {
-                    addOption("-x")
-                    addOption("--audio-format", "mp3")
-                    addOption("--audio-quality", "0")
-                } else {
-                    addOption("--merge-output-format", "mp4")
+        try {
+            for ((index, profile) in profiles.withIndex()) {
+                stagingDir.listFiles()?.forEach { it.deleteRecursively() }
+
+                if (index > 0) {
+                    onProgress(-1f, 0L, "Обход ошибки 403 (способ ${index + 1}/${profiles.size})...")
+                }
+
+                try {
+                    val request = buildDownloadRequest(
+                        url = url,
+                        platform = platform,
+                        profile = profile,
+                        quality = quality,
+                        stagingDir = stagingDir
+                    )
+
+                    YoutubeDL.getInstance().execute(request, processId) { progress, etaInSeconds, line ->
+                        onProgress(progress, etaInSeconds, line)
+                    }
+                    succeeded = true
+                    break
+                } catch (e: InterruptedException) {
+                    throw e
+                } catch (e: Exception) {
+                    lastError = e
+                    if (isCancelledError(e)) throw e
+
+                    if (isHttp403OrExtractorError(e) && !updatedThisSession) {
+                        onProgress(-1f, 0L, "Обновляю движок yt-dlp для обхода 403...")
+                        runCatching { updateEngineInternal(force = true) }
+                    }
+
+                    if (!isRetryableError(e)) break
                 }
             }
 
-            YoutubeDL.getInstance().execute(request, processId) { progress, etaInSeconds, line ->
-                onProgress(progress, etaInSeconds, line)
+            if (!succeeded) {
+                throw lastError ?: IOException("Ошибка загрузки видео")
             }
 
             val downloadedFile = stagingDir.listFiles()
@@ -159,14 +210,237 @@ class VideoDownloaderEngine(private val appContext: Context) {
 
     suspend fun updateEngine(): String = withContext(Dispatchers.IO) {
         ensureInitialized()
-        val status = YoutubeDL.getInstance().updateYoutubeDL(
-            appContext,
-            YoutubeDL.UpdateChannel.STABLE
-        )
+        val status = updateEngineInternal(force = true)
+        appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putLong(KEY_LAST_UPDATE_MS, System.currentTimeMillis())
+            .apply()
+
         when (status) {
-            YoutubeDL.UpdateStatus.DONE -> "Движок yt-dlp успешно обновлён"
-            YoutubeDL.UpdateStatus.ALREADY_UP_TO_DATE -> "У вас уже последняя версия yt-dlp"
+            YoutubeDL.UpdateStatus.DONE -> "Движок yt-dlp (Nightly) успешно обновлён"
+            YoutubeDL.UpdateStatus.ALREADY_UP_TO_DATE -> "У вас уже самая свежая версия yt-dlp"
             null -> "Не удалось проверить обновления"
         }
+    }
+
+    private suspend fun updateEngineInternal(force: Boolean): YoutubeDL.UpdateStatus? {
+        return updateMutex.withLock {
+            if (updatedThisSession && !force) return@withLock YoutubeDL.UpdateStatus.ALREADY_UP_TO_DATE
+            val nightlyResult = runCatching {
+                YoutubeDL.getInstance().updateYoutubeDL(
+                    appContext,
+                    YoutubeDL.UpdateChannel.NIGHTLY
+                )
+            }
+            val status = nightlyResult.getOrElse {
+                YoutubeDL.getInstance().updateYoutubeDL(
+                    appContext,
+                    YoutubeDL.UpdateChannel.STABLE
+                )
+            }
+            updatedThisSession = true
+            status
+        }
+    }
+
+    private data class RequestProfile(
+        val name: String,
+        val youtubePlayerClients: String? = null,
+        val forceIpv4: Boolean = true,
+        val concurrentFragments: Int = 1,
+        val useFallbackFormat: Boolean = false,
+        val extraReferer: String? = null
+    )
+
+    private fun buildRequestProfiles(platform: VideoPlatform): List<RequestProfile> {
+        return when (platform) {
+            VideoPlatform.YOUTUBE -> listOf(
+                RequestProfile(
+                    name = "youtube_android_vr",
+                    youtubePlayerClients = "android_vr,tv,web",
+                    forceIpv4 = true,
+                    concurrentFragments = 1
+                ),
+                RequestProfile(
+                    name = "youtube_tv_mweb",
+                    youtubePlayerClients = "tv,mweb",
+                    forceIpv4 = true,
+                    concurrentFragments = 1
+                ),
+                RequestProfile(
+                    name = "youtube_android_sdkless",
+                    youtubePlayerClients = "android_sdkless,web_embedded",
+                    forceIpv4 = true,
+                    concurrentFragments = 1,
+                    useFallbackFormat = true
+                ),
+                RequestProfile(
+                    name = "youtube_default",
+                    youtubePlayerClients = null,
+                    forceIpv4 = false,
+                    concurrentFragments = 1,
+                    useFallbackFormat = true
+                )
+            )
+
+            VideoPlatform.VK -> listOf(
+                RequestProfile(
+                    name = "vk_default",
+                    forceIpv4 = true,
+                    concurrentFragments = 1,
+                    extraReferer = "https://vk.com/"
+                ),
+                RequestProfile(
+                    name = "vk_vkvideo",
+                    forceIpv4 = false,
+                    concurrentFragments = 1,
+                    useFallbackFormat = true,
+                    extraReferer = "https://vkvideo.ru/"
+                )
+            )
+
+            VideoPlatform.OK -> listOf(
+                RequestProfile(
+                    name = "ok_default",
+                    forceIpv4 = true,
+                    concurrentFragments = 1,
+                    extraReferer = "https://ok.ru/"
+                ),
+                RequestProfile(
+                    name = "ok_fallback",
+                    forceIpv4 = false,
+                    concurrentFragments = 1,
+                    useFallbackFormat = true,
+                    extraReferer = "https://m.ok.ru/"
+                )
+            )
+
+            VideoPlatform.RUTUBE -> listOf(
+                RequestProfile(
+                    name = "rutube_default",
+                    forceIpv4 = true,
+                    concurrentFragments = 1,
+                    extraReferer = "https://rutube.ru/"
+                ),
+                RequestProfile(
+                    name = "rutube_fallback",
+                    forceIpv4 = false,
+                    concurrentFragments = 1,
+                    useFallbackFormat = true,
+                    extraReferer = "https://rutube.ru/"
+                )
+            )
+
+            VideoPlatform.OTHER -> listOf(
+                RequestProfile(
+                    name = "generic_default",
+                    forceIpv4 = true,
+                    concurrentFragments = 1
+                ),
+                RequestProfile(
+                    name = "generic_fallback",
+                    forceIpv4 = false,
+                    concurrentFragments = 1,
+                    useFallbackFormat = true
+                )
+            )
+        }
+    }
+
+    private fun buildBaseRequest(
+        url: String,
+        platform: VideoPlatform,
+        profile: RequestProfile
+    ): YoutubeDLRequest {
+        return YoutubeDLRequest(url).apply {
+            addOption("--no-playlist")
+            addOption("--no-cache-dir")
+            addOption("--geo-bypass")
+            addOption("--no-check-certificates")
+            addOption("--socket-timeout", "30")
+            addOption("--user-agent", CHROME_USER_AGENT)
+
+            if (profile.forceIpv4) {
+                addOption("--force-ipv4")
+            }
+
+            if (profile.extraReferer != null) {
+                addOption("--referer", profile.extraReferer)
+            }
+
+            if (platform == VideoPlatform.YOUTUBE && !profile.youtubePlayerClients.isNullOrBlank()) {
+                addOption("--extractor-args", "youtube:player_client=${profile.youtubePlayerClients}")
+            }
+
+            val cookiesFile = CookieStorageManager.getCookiesFile(appContext)
+            if (cookiesFile.exists() && cookiesFile.length() > 64L) {
+                addOption("--cookies", cookiesFile.absolutePath)
+            }
+        }
+    }
+
+    private fun buildDownloadRequest(
+        url: String,
+        platform: VideoPlatform,
+        profile: RequestProfile,
+        quality: DownloadQuality,
+        stagingDir: File
+    ): YoutubeDLRequest {
+        return buildBaseRequest(url, platform, profile).apply {
+            addOption("-o", File(stagingDir, "media.%(ext)s").absolutePath)
+            addOption("--no-mtime")
+            addOption("--retries", "5")
+            addOption("--fragment-retries", "5")
+            addOption("--concurrent-fragments", profile.concurrentFragments.toString())
+
+            val selector = if (profile.useFallbackFormat) {
+                if (quality.isAudioOnly) "bestaudio/best" else "best[ext=mp4]/best"
+            } else {
+                quality.formatSelector
+            }
+            addOption("-f", selector)
+
+            if (quality.isAudioOnly) {
+                addOption("-x")
+                addOption("--audio-format", "mp3")
+                addOption("--audio-quality", "0")
+            } else {
+                addOption("--merge-output-format", "mp4")
+            }
+        }
+    }
+
+    private fun isHttp403OrExtractorError(e: Exception): Boolean {
+        val msg = e.message.orEmpty()
+        return msg.contains("403", ignoreCase = true) ||
+            msg.contains("Forbidden", ignoreCase = true) ||
+            msg.contains("Sign in to confirm", ignoreCase = true) ||
+            msg.contains("nsig", ignoreCase = true) ||
+            msg.contains("SABR", ignoreCase = true) ||
+            msg.contains("Requested format is not available", ignoreCase = true)
+    }
+
+    private fun isRetryableError(e: Exception): Boolean {
+        if (isCancelledError(e)) return false
+        val msg = e.message.orEmpty()
+        if (msg.contains("Unsupported URL", ignoreCase = true)) return false
+        if (msg.contains("Video unavailable", ignoreCase = true)) return false
+        if (msg.contains("Unable to resolve host", ignoreCase = true)) return false
+        return true
+    }
+
+    private fun isCancelledError(e: Exception): Boolean {
+        val msg = e.message.orEmpty()
+        return msg.contains("destroyed", ignoreCase = true) ||
+            msg.contains("interrupted", ignoreCase = true) ||
+            msg.contains("SIGTERM", ignoreCase = true) ||
+            msg.contains("SIGKILL", ignoreCase = true)
+    }
+
+    companion object {
+        private const val PREFS_NAME = "videoloader_engine_prefs"
+        private const val KEY_LAST_UPDATE_MS = "last_ytdlp_update_ms"
+        private const val CHROME_USER_AGENT =
+            "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
     }
 }

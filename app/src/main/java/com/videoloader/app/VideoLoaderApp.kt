@@ -23,9 +23,12 @@ class VideoLoaderApp : Application() {
         downloaderEngine = VideoDownloaderEngine(this)
         historyStore = DownloadHistoryStore(this)
 
-        // Warm up embedded Python + yt-dlp + FFmpeg in the background on startup
+        // Warm up embedded Python + yt-dlp + FFmpeg and auto-update yt-dlp to Nightly if stale
         appScope.launch {
-            runCatching { downloaderEngine.ensureInitialized() }
+            runCatching {
+                downloaderEngine.ensureInitialized()
+                downloaderEngine.autoUpdateIfStale()
+            }
         }
     }
 }

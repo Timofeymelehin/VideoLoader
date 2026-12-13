@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
@@ -64,6 +65,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -100,13 +102,26 @@ fun VideoLoaderScreen(
     onStartDownload: () -> Unit,
     onCancelDownload: () -> Unit,
     onUpdateEngine: () -> Unit,
+    onCookiesSaved: (Int) -> Unit,
+    onCookiesCleared: () -> Unit,
     onOpenItem: (DownloadedItem) -> Unit,
     onShareItem: (DownloadedItem) -> Unit,
     onRemoveHistoryItem: (String) -> Unit,
     onConsumeSnackbar: () -> Unit
 ) {
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+    var showLoginDialog by rememberSaveable { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
+
+    if (showLoginDialog) {
+        WebLoginDialog(
+            initialPlatform = uiState.detectedPlatform,
+            hasSavedCookies = uiState.hasSavedCookies,
+            onDismiss = { showLoginDialog = false },
+            onCookiesSaved = onCookiesSaved,
+            onCookiesCleared = onCookiesCleared
+        )
+    }
 
     LaunchedEffect(uiState.snackbarMessage) {
         val message = uiState.snackbarMessage
@@ -134,6 +149,22 @@ fun VideoLoaderScreen(
                     }
                 },
                 actions = {
+                    IconButton(
+                        onClick = { showLoginDialog = true },
+                        enabled = uiState.activeDownload == null
+                    ) {
+                        Box {
+                            Icon(
+                                imageVector = Icons.Default.Key,
+                                contentDescription = "Cookies / Вход",
+                                tint = if (uiState.hasSavedCookies) {
+                                    Color(0xFF16A34A)
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                }
+                            )
+                        }
+                    }
                     IconButton(
                         onClick = onUpdateEngine,
                         enabled = !uiState.isUpdatingEngine && uiState.activeDownload == null
@@ -192,6 +223,8 @@ fun VideoLoaderScreen(
                     onFetchPreview = onFetchPreview,
                     onStartDownload = onStartDownload,
                     onCancelDownload = onCancelDownload,
+                    onUpdateEngine = onUpdateEngine,
+                    onOpenLoginDialog = { showLoginDialog = true },
                     onOpenItem = onOpenItem,
                     onShareItem = onShareItem
                 )
@@ -217,6 +250,8 @@ private fun DownloadTabContent(
     onFetchPreview: () -> Unit,
     onStartDownload: () -> Unit,
     onCancelDownload: () -> Unit,
+    onUpdateEngine: () -> Unit,
+    onOpenLoginDialog: () -> Unit,
     onOpenItem: (DownloadedItem) -> Unit,
     onShareItem: (DownloadedItem) -> Unit
 ) {
@@ -409,23 +444,50 @@ private fun DownloadTabContent(
                     containerColor = MaterialTheme.colorScheme.errorContainer
                 )
             ) {
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(14.dp),
-                    verticalAlignment = Alignment.Top,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.ErrorOutline,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onErrorContainer
-                    )
-                    Text(
-                        text = error,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onErrorContainer
-                    )
+                    Row(
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.ErrorOutline,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onErrorContainer
+                        )
+                        Text(
+                            text = error,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onErrorContainer
+                        )
+                    }
+
+                    if (uiState.is403Error) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = onUpdateEngine,
+                                enabled = !uiState.isUpdatingEngine,
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Text("Обновить yt-dlp", maxLines = 1)
+                            }
+                            Button(
+                                onClick = onOpenLoginDialog,
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Text("Войти (Cookies)", maxLines = 1)
+                            }
+                        }
+                    }
                 }
             }
         }
