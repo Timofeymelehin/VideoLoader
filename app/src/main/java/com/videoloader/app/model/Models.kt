@@ -1,0 +1,89 @@
+package com.videoloader.app.model
+
+import kotlinx.serialization.Serializable
+
+enum class VideoPlatform(
+    val displayName: String,
+    val shortName: String,
+    val colorHex: Long
+) {
+    YOUTUBE("YouTube", "YT", 0xFFFF0000),
+    VK("VK Видео", "VK", 0xFF0077FF),
+    OK("Одноклассники", "OK", 0xFFEE8208),
+    RUTUBE("RuTube", "RT", 0xFF00A8E8),
+    OTHER("Другой сайт", "WEB", 0xFF6366F1);
+
+    companion object {
+        val primaryPlatforms: List<VideoPlatform> = listOf(YOUTUBE, VK, OK, RUTUBE)
+    }
+}
+
+enum class DownloadQuality(
+    val label: String,
+    val subtitle: String,
+    val isAudioOnly: Boolean,
+    val formatSelector: String
+) {
+    BEST(
+        label = "Макс.",
+        subtitle = "Лучшее качество MP4",
+        isAudioOnly = false,
+        formatSelector = "bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best[ext=mp4]/best"
+    ),
+    P1080(
+        label = "1080p",
+        subtitle = "Full HD",
+        isAudioOnly = false,
+        formatSelector = "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=1080]+bestaudio/best[height<=1080]/best"
+    ),
+    P720(
+        label = "720p",
+        subtitle = "HD",
+        isAudioOnly = false,
+        formatSelector = "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=720]+bestaudio/best[height<=720]/best"
+    ),
+    P480(
+        label = "480p",
+        subtitle = "Среднее",
+        isAudioOnly = false,
+        formatSelector = "bestvideo[height<=480][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=480]+bestaudio/best[height<=480]/best"
+    ),
+    P360(
+        label = "360p",
+        subtitle = "Эконом",
+        isAudioOnly = false,
+        formatSelector = "bestvideo[height<=360][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=360]+bestaudio/best[height<=360]/best"
+    ),
+    AUDIO_MP3(
+        label = "MP3",
+        subtitle = "Только аудио",
+        isAudioOnly = true,
+        formatSelector = "bestaudio/best"
+    )
+}
+
+data class VideoPreview(
+    val url: String,
+    val title: String,
+    val uploader: String,
+    val durationSeconds: Long,
+    val thumbnailUrl: String?,
+    val platform: VideoPlatform,
+    val extractor: String
+)
+
+@Serializable
+data class DownloadedItem(
+    val id: String,
+    val title: String,
+    val platformName: String,
+    val qualityLabel: String,
+    val isAudioOnly: Boolean,
+    val fileName: String,
+    val contentUri: String,
+    val displayLocation: String,
+    val fileSizeBytes: Long,
+    val savedAtMillis: Long,
+    val sourceUrl: String,
+    val thumbnailUrl: String? = null
+)
