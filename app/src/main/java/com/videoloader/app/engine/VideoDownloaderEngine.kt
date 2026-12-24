@@ -158,6 +158,13 @@ class VideoDownloaderEngine(private val appContext: Context) {
             var actualQualityLabel: String? = null
             var triedEngineUpdate = false
 
+            // For HD presets on YouTube, avoid silently settling for 360p (itag 18) on the first client
+            val minDesiredHeight = when (quality) {
+                DownloadQuality.P2160, DownloadQuality.P1440, DownloadQuality.P1080, DownloadQuality.BEST -> 720
+                DownloadQuality.P720 -> 480
+                else -> 0
+            }
+
             try {
                 CookieStorageManager.withEphemeralCookiesFile(appContext) { cookiesFile ->
                     suspend fun runProfiles(profileList: List<RequestProfile>) {
@@ -178,6 +185,7 @@ class VideoDownloaderEngine(private val appContext: Context) {
                                     cookiesFile = cookiesFile
                                 )
 
+                                var currentAttemptHeight = 0
                                 YoutubeDL.getInstance().execute(request, processId) { progress, etaInSeconds, line ->
                                     runCatching {
                                         val safeLine = line ?: ""
@@ -192,6 +200,7 @@ class VideoDownloaderEngine(private val appContext: Context) {
                                             if (!quality.isAudioOnly) {
                                                 val h = heightStr.toIntOrNull()
                                                 if (h != null && h > 0) {
+                                                    currentAttemptHeight = h
                                                     val codecLabel = when {
                                                         vcodecStr.startsWith("av01") -> "AV1"
                                                         vcodecStr.startsWith("vp9") || vcodecStr.startsWith("vp09") -> "VP9"
@@ -212,6 +221,17 @@ class VideoDownloaderEngine(private val appContext: Context) {
                                     }
                                 }
                                 succeeded = true
+                                // If YouTube returned a tiny 360p stream for an HD/4K request and we still have
+                                // another client to try, continue ONLY if height is known and below minimum.
+                                if (platform == VideoPlatform.YOUTUBE &&
+                                    !quality.isAudioOnly &&
+                                    minDesiredHeight > 0 &&
+                                    currentAttemptHeight in 1 until minDesiredHeight &&
+                                    index < profileList.lastIndex
+                                ) {
+                                    onProgress(-1f, 0L, "Получено только ${currentAttemptHeight}p — ищу HD/4K...")
+                                    continue
+                                }
                                 return
                             } catch (e: InterruptedException) {
                                 throw e
@@ -362,24 +382,37 @@ class VideoDownloaderEngine(private val appContext: Context) {
         val hlsFragments = if (turboEnabled) 8 else 4
         return when (platform) {
             VideoPlatform.YOUTUBE -> listOf(
-                // Attempt 1: Native yt-dlp + --http-chunk-size 10M (bypasses YT throttling reliably!)
-                // Do NOT override User-Agent so it matches android_vr client signature.
+                // Attempt 1: Native yt-dlp default clients + built-in QuickJS/EJS challenge solver
+                // (avoids YouTube's android_vr PO-token 360p-only restriction!)
                 RequestProfile(
-                    label = "YouTube android_vr",
-                    youtubePlayerClients = "android_vr",
+                    label = "YouTube HD/4K",
+                    youtubePlayerClients = null,
                     overrideUserAgent = false,
                     forceIpv4 = false,
                     useAria2c = false,
                     concurrentFragments = hlsFragments,
-                    socketTimeoutSeconds = 12,
+                    socketTimeoutSeconds = 15,
                     retries = 2,
                     disableCache = false,
                     forceMp4Container = true
                 ),
-                // Attempt 2: tv,mweb fallback (handles age/region/SABR restrictions)
+                // Attempt 2: tv client (frequently unlocks 1080p/4K without PO token)
                 RequestProfile(
-                    label = "YouTube tv/mweb",
-                    youtubePlayerClients = "tv,mweb",
+                    label = "YouTube TV",
+                    youtubePlayerClients = "tv,web_embedded",
+                    overrideUserAgent = false,
+                    forceIpv4 = false,
+                    useAria2c = false,
+                    concurrentFragments = 4,
+                    socketTimeoutSeconds = 15,
+                    retries = 2,
+                    disableCache = true,
+                    forceMp4Container = false
+                ),
+                // Attempt 3: web_safari / mweb with IPv4
+                RequestProfile(
+                    label = "YouTube Web/MWeb",
+                    youtubePlayerClients = "web,mweb",
                     overrideUserAgent = false,
                     forceIpv4 = true,
                     useAria2c = false,
@@ -387,26 +420,12 @@ class VideoDownloaderEngine(private val appContext: Context) {
                     socketTimeoutSeconds = 15,
                     retries = 2,
                     disableCache = true,
-                    forceMp4Container = true
+                    forceMp4Container = false
                 ),
-                // Attempt 3: default yt-dlp client selection (uses QuickJS solver) + allow any container
-                RequestProfile(
-                    label = "YouTube стандартный",
-                    youtubePlayerClients = null,
-                    overrideUserAgent = false,
-                    forceIpv4 = false,
-                    useAria2c = false,
-                    concurrentFragments = 4,
-                    socketTimeoutSeconds = 15,
-                    retries = 3,
-                    disableCache = true,
-                    forceMp4Container = false,
-                    useFallbackFormat = true
-                ),
-                // Attempt 4: last-resort sdkless/embedded safe mode
+                // Attempt 4: last-resort android_vr / ios (may cap at 360p without PO token)
                 RequestProfile(
                     label = "YouTube резервный",
-                    youtubePlayerClients = "ios,android_sdkless,web_embedded",
+                    youtubePlayerClients = "android_vr,ios",
                     overrideUserAgent = false,
                     forceIpv4 = true,
                     useAria2c = false,
@@ -555,8 +574,11 @@ class VideoDownloaderEngine(private val appContext: Context) {
                 addOption("--referer", profile.extraReferer)
             }
 
-            if (platform == VideoPlatform.YOUTUBE && !profile.youtubePlayerClients.isNullOrBlank()) {
-                addOption("--extractor-args", "youtube:player_client=${profile.youtubePlayerClients}")
+            if (platform == VideoPlatform.YOUTUBE) {
+                addOption("--remote-components", "ejs:github")
+                if (!profile.youtubePlayerClients.isNullOrBlank()) {
+                    addOption("--extractor-args", "youtube:player_client=${profile.youtubePlayerClients}")
+                }
             }
 
             if (cookiesFile != null && cookiesFile.exists() && cookiesFile.length() > 32L) {
