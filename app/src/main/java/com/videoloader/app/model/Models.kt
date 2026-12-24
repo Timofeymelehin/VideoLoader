@@ -26,39 +26,39 @@ enum class DownloadQuality(
 ) {
     BEST(
         label = "Макс.",
-        subtitle = "Лучшее качество MP4",
+        subtitle = "Лучшее качество",
         isAudioOnly = false,
-        formatSelector = "bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best[ext=mp4]/best"
+        formatSelector = "bestvideo[vcodec^=avc1]+bestaudio[acodec^=mp4a]/bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/bestvideo+bestaudio/best"
     ),
     P1080(
         label = "1080p",
         subtitle = "Full HD",
         isAudioOnly = false,
-        formatSelector = "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=1080]+bestaudio/best[height<=1080]/best"
+        formatSelector = "bestvideo[height<=1080][vcodec^=avc1]+bestaudio[acodec^=mp4a]/bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/best[height<=1080][ext=mp4]/bestvideo[height<=1080]+bestaudio/best[height<=1080]/best"
     ),
     P720(
         label = "720p",
         subtitle = "HD",
         isAudioOnly = false,
-        formatSelector = "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=720]+bestaudio/best[height<=720]/best"
+        formatSelector = "bestvideo[height<=720][vcodec^=avc1]+bestaudio[acodec^=mp4a]/best[height<=720][ext=mp4]/bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=720]+bestaudio/best[height<=720]/best"
     ),
     P480(
         label = "480p",
         subtitle = "Среднее",
         isAudioOnly = false,
-        formatSelector = "bestvideo[height<=480][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=480]+bestaudio/best[height<=480]/best"
+        formatSelector = "best[height<=480][ext=mp4]/bestvideo[height<=480][vcodec^=avc1]+bestaudio[acodec^=mp4a]/bestvideo[height<=480]+bestaudio/best[height<=480]/best"
     ),
     P360(
         label = "360p",
         subtitle = "Эконом",
         isAudioOnly = false,
-        formatSelector = "bestvideo[height<=360][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=360]+bestaudio/best[height<=360]/best"
+        formatSelector = "best[height<=360][ext=mp4]/bestvideo[height<=360][vcodec^=avc1]+bestaudio[acodec^=mp4a]/bestvideo[height<=360]+bestaudio/best[height<=360]/best"
     ),
     AUDIO_MP3(
         label = "MP3",
         subtitle = "Только аудио",
         isAudioOnly = true,
-        formatSelector = "bestaudio/best"
+        formatSelector = "bestaudio[ext=m4a]/bestaudio/best"
     )
 }
 

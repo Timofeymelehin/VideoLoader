@@ -12,27 +12,89 @@ object PlatformDetector {
     )
 
     private val trailingPunctuation = charArrayOf('.', ',', '!', '?', ')', ']', '}', ';', ':')
+    private val ipv4Regex = Regex("""^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$""")
 
     /**
-     * Extracts the first HTTP(S) URL from arbitrary text (such as text received via Android Share).
+     * Extracts the first HTTP(S) URL from arbitrary text (such as text received via Android Share),
+     * upgrading known platforms to HTTPS.
      */
     fun extractUrl(rawInput: String): String? {
         val trimmed = rawInput.trim()
         if (trimmed.isEmpty()) return null
         val match = urlRegex.find(trimmed)?.value ?: return null
-        return match.trimEnd(*trailingPunctuation)
+        val cleaned = match.trimEnd(*trailingPunctuation)
+        return normalizeToHttpsIfSafe(cleaned)
     }
 
     /**
-     * Checks whether the string is a valid http:// or https:// URL with a non-empty host.
+     * Validates that the URL is a safe public HTTPS URL:
+     * - Blocks argument injection (leading '-', control chars, whitespace)
+     * - Enforces HTTPS (no cleartext HTTP)
+     * - Blocks loopback, private RFC1918, link-local, and local network hosts (SSRF protection)
      */
     fun isValidHttpUrl(url: String): Boolean {
+        val trimmed = url.trim()
+        if (trimmed.isEmpty() || trimmed.startsWith("-")) return false
+        if (trimmed.any { it.isISOControl() || it.isWhitespace() }) return false
+
         return try {
-            val uri = URI(url.trim())
+            val uri = URI(trimmed)
             val scheme = uri.scheme?.lowercase(Locale.US)
-            (scheme == "http" || scheme == "https") && !uri.host.isNullOrBlank()
+            if (scheme != "https") return false
+            val host = uri.host?.lowercase(Locale.US)?.trimEnd('.') ?: return false
+            if (host.isBlank() || !host.contains('.')) return false
+            !isPrivateOrLocalHost(host)
         } catch (_: Exception) {
             false
+        }
+    }
+
+    internal fun isPrivateOrLocalHost(rawHost: String): Boolean {
+        val host = rawHost.lowercase(Locale.US).trim().removePrefix("[").removeSuffix("]")
+        if (host.isEmpty()) return true
+        if (host == "localhost" ||
+            host == "::1" ||
+            host == "0.0.0.0" ||
+            host.endsWith(".localhost") ||
+            host.endsWith(".local") ||
+            host.endsWith(".internal") ||
+            host.endsWith(".lan")
+        ) {
+            return true
+        }
+
+        // IPv6 private/link-local ranges (fc00::/7, fe80::/10)
+        if (host.contains(':')) {
+            if (host.startsWith("fc") || host.startsWith("fd") || host.startsWith("fe8") ||
+                host.startsWith("fe9") || host.startsWith("fea") || host.startsWith("feb")
+            ) {
+                return true
+            }
+        }
+
+        // IPv4 private / loopback / link-local / CGNAT ranges
+        val ipMatch = ipv4Regex.matchEntire(host)
+        if (ipMatch != null) {
+            val a = ipMatch.groupValues[1].toIntOrNull() ?: return true
+            val b = ipMatch.groupValues[2].toIntOrNull() ?: return true
+            val c = ipMatch.groupValues[3].toIntOrNull() ?: return true
+            val d = ipMatch.groupValues[4].toIntOrNull() ?: return true
+            if (a > 255 || b > 255 || c > 255 || d > 255) return true
+            if (a == 0 || a == 10 || a == 127) return true
+            if (a == 169 && b == 254) return true
+            if (a == 172 && b in 16..31) return true
+            if (a == 192 && b == 168) return true
+            if (a == 100 && b in 64..127) return true
+        }
+
+        return false
+    }
+
+    private fun normalizeToHttpsIfSafe(url: String): String {
+        return if (url.startsWith("http://", ignoreCase = true)) {
+            "https://" + url.substring(7)
+        } else {
+            url
         }
     }
 

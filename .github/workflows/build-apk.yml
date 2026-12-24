@@ -1,4 +1,4 @@
-name: Build Android APK
+name: Build Android Release APK
 
 on:
   push:
@@ -31,44 +31,80 @@ jobs:
       - name: Run unit tests
         run: ./gradlew testDebugUnitTest
 
-      - name: Build Debug APK
+      - name: Decode Release Keystore from Secrets
+        id: signing
+        env:
+          KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "${KEYSTORE_B64}" ]; then
+            echo "${KEYSTORE_B64}" | base64 -d > "${RUNNER_TEMP}/release.jks"
+            echo "has_release_key=true" >> "$GITHUB_OUTPUT"
+            echo "keystore_path=${RUNNER_TEMP}/release.jks" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_release_key=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build Hardened Release APK
+        if: steps.signing.outputs.has_release_key == 'true'
+        env:
+          RELEASE_KEYSTORE_PATH: ${{ steps.signing.outputs.keystore_path }}
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: ./gradlew assembleRelease
+
+      - name: Fallback Debug APK (PRs without signing secrets)
+        if: steps.signing.outputs.has_release_key != 'true'
         run: ./gradlew assembleDebug
 
-      - name: Extract app version and prepare APK
+      - name: Extract version, prepare APK and SHA-256 checksum
         id: meta
         run: |
           VERSION_NAME=$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts | head -n1)
           VERSION_CODE=$(grep -oP 'versionCode\s*=\s*\K\d+' app/build.gradle.kts | head -n1)
           APK_NAME="VideoLoader-v${VERSION_NAME}.apk"
-          cp app/build/outputs/apk/debug/app-debug.apk "${APK_NAME}"
+          if [ "${{ steps.signing.outputs.has_release_key }}" = "true" ]; then
+            cp app/build/outputs/apk/release/app-release.apk "${APK_NAME}"
+          else
+            cp app/build/outputs/apk/debug/app-debug.apk "${APK_NAME}"
+          fi
+          sha256sum "${APK_NAME}" > "${APK_NAME}.sha256"
           echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
           echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
           echo "tag=v${VERSION_NAME}" >> "$GITHUB_OUTPUT"
           echo "apk_name=${APK_NAME}" >> "$GITHUB_OUTPUT"
+          echo "sha_name=${APK_NAME}.sha256" >> "$GITHUB_OUTPUT"
 
-      - name: Upload Debug APK artifact
+      - name: Clean temporary keystore
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/release.jks"
+
+      - name: Upload APK and SHA-256 artifact
         uses: actions/upload-artifact@v4
         with:
-          name: VideoLoader-debug-apk
-          path: ${{ steps.meta.outputs.apk_name }}
+          name: VideoLoader-release-apk
+          path: |
+            ${{ steps.meta.outputs.apk_name }}
+            ${{ steps.meta.outputs.sha_name }}
 
-      - name: Publish GitHub Release for in-app updates
-        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+      - name: Publish GitHub Release with SHA-256 checksum
+        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && steps.signing.outputs.has_release_key == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="${{ steps.meta.outputs.tag }}"
           APK="${{ steps.meta.outputs.apk_name }}"
-          VER="${{ steps.meta.outputs.version_name }}"
+          SHA="${{ steps.meta.outputs.sha_name }}"
           CODE="${{ steps.meta.outputs.version_code }}"
           COMMIT_MSG=$(git log -1 --pretty=%B)
-          NOTES=$(printf "%s\n\nversionCode: %s" "${COMMIT_MSG}" "${CODE}")
+          SHA_VAL=$(awk '{print $1}' "${SHA}")
+          NOTES=$(printf "%s\n\nSHA-256: \`%s\`\nversionCode: %s" "${COMMIT_MSG}" "${SHA_VAL}" "${CODE}")
 
           if gh release view "${TAG}" >/dev/null 2>&1; then
-            gh release upload "${TAG}" "${APK}" --clobber
+            gh release upload "${TAG}" "${APK}" "${SHA}" --clobber
             gh release edit "${TAG}" --title "VideoLoader ${TAG} (build ${CODE})" --notes "${NOTES}"
           else
-            gh release create "${TAG}" "${APK}" \
+            gh release create "${TAG}" "${APK}" "${SHA}" \
               --title "VideoLoader ${TAG} (build ${CODE})" \
               --notes "${NOTES}" \
               --latest

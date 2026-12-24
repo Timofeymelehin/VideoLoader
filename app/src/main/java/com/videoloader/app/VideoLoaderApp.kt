@@ -2,6 +2,7 @@ package com.videoloader.app
 
 import android.app.Application
 import com.videoloader.app.data.DownloadHistoryStore
+import com.videoloader.app.engine.CookieStorageManager
 import com.videoloader.app.engine.VideoDownloaderEngine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -20,6 +21,7 @@ class VideoLoaderApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        CookieStorageManager.purgeLegacyPlaintext(this)
         downloaderEngine = VideoDownloaderEngine(this)
         historyStore = DownloadHistoryStore(this)
 

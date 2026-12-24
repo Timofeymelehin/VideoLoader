@@ -1,8 +1,13 @@
 package com.videoloader.app.ui.screens
 
 import android.annotation.SuppressLint
+import android.net.Uri
+import android.os.Build
+import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.layout.Arrangement
@@ -26,19 +31,46 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
 import com.videoloader.app.engine.CookieStorageManager
 import com.videoloader.app.model.VideoPlatform
+import java.util.Locale
+
+private val allowedWebLoginHosts = setOf(
+    "youtube.com",
+    "google.com",
+    "gstatic.com",
+    "googleusercontent.com",
+    "vk.com",
+    "vk.ru",
+    "vkvideo.ru",
+    "mail.ru",
+    "ok.ru",
+    "odnoklassniki.ru",
+    "rutube.ru"
+)
+
+internal fun isAllowedLoginUri(uri: Uri?): Boolean {
+    if (uri == null) return false
+    if (!uri.scheme.equals("https", ignoreCase = true)) return false
+    val host = uri.host?.lowercase(Locale.US)?.removePrefix("www.") ?: return false
+    return allowedWebLoginHosts.any { allowed ->
+        host == allowed || host.endsWith(".$allowed")
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @SuppressLint("SetJavaScriptEnabled")
@@ -77,13 +109,22 @@ fun WebLoginDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
+        // Prevent screenshots/screen recording while user enters credentials
+        val dialogWindow = (LocalView.current.parent as? DialogWindowProvider)?.window
+        DisposableEffect(dialogWindow) {
+            dialogWindow?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            onDispose {
+                dialogWindow?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            }
+        }
+
         Scaffold(
             modifier = Modifier.fillMaxSize(),
             topBar = {
                 TopAppBar(
                     title = {
                         Text(
-                            text = "Вход на сайт (Cookies)",
+                            text = "Защищённый вход (Cookies)",
                             fontWeight = FontWeight.SemiBold
                         )
                     },
@@ -121,7 +162,7 @@ fun WebLoginDialog(
                         },
                         modifier = Modifier.weight(1.4f)
                     ) {
-                        Text("Сохранить Cookies")
+                        Text("Сохранить зашифрованно")
                     }
                 }
             }
@@ -158,7 +199,7 @@ fun WebLoginDialog(
                 }
 
                 Text(
-                    text = "Войдите в аккаунт нужного сайта (нужно только если сайт выдаёт 403 / приватное видео), затем нажмите «Сохранить Cookies».",
+                    text = "Регистрация в приложении не требуется. Вход нужен только для приватных видео или обхода 403. Cookies шифруются ключом AES-256 в Android Keystore и никуда не передаются.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
@@ -176,13 +217,33 @@ fun WebLoginDialog(
                             CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                             settings.javaScriptEnabled = true
                             settings.domStorageEnabled = true
+                            settings.allowFileAccess = false
+                            settings.allowContentAccess = false
+                            settings.javaScriptCanOpenWindowsAutomatically = false
+                            settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                settings.safeBrowsingEnabled = true
+                            }
                             settings.userAgentString =
                                 "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
-                            webViewClient = WebViewClient()
+
+                            webViewClient = object : WebViewClient() {
+                                override fun shouldOverrideUrlLoading(
+                                    view: WebView?,
+                                    request: WebResourceRequest?
+                                ): Boolean {
+                                    // Block non-HTTPS schemes and untrusted/phishing domains
+                                    return !isAllowedLoginUri(request?.url)
+                                }
+                            }
                             webChromeClient = WebChromeClient()
                             loadUrl(targetUrl)
                             webViewRef = this
                         }
+                    },
+                    onRelease = { webView ->
+                        webView.stopLoading()
+                        webView.destroy()
                     }
                 )
             }

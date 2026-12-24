@@ -47,12 +47,13 @@ object FastPreviewFetcher {
     private val json = Json { ignoreUnknownKeys = true }
     private val rutubeIdRegex = Regex("""rutube\.ru/(?:video|shorts|play/embed)/(?:private/)?([a-f0-9]{16,})""", RegexOption.IGNORE_CASE)
 
-    private const val TIMEOUT_MS = 4_500
+    private const val TIMEOUT_MS = 3_500
     private const val MAX_HTML_BYTES = 96 * 1024
     private const val USER_AGENT =
         "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
     suspend fun tryFetch(url: String): VideoPreview? = withContext(Dispatchers.IO) {
+        if (!PlatformDetector.isValidHttpUrl(url)) return@withContext null
         val platform = PlatformDetector.detectPlatform(url)
         runCatching {
             when (platform) {

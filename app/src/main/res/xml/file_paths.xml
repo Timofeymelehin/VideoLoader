@@ -1,15 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
+    <!-- Strictly scoped paths: never expose app root or arbitrary cache files -->
     <external-path
         name="external_movies"
         path="Movies/VideoLoader/" />
     <external-path
         name="external_music"
         path="Music/VideoLoader/" />
-    <external-path
-        name="external_downloads"
-        path="Download/VideoLoader/" />
     <cache-path
-        name="cache_files"
-        path="." />
+        name="verified_updates"
+        path="updates/" />
 </paths>

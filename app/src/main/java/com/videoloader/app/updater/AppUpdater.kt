@@ -2,6 +2,8 @@ package com.videoloader.app.updater
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -16,7 +18,10 @@ import kotlinx.serialization.json.Json
 import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
+import java.net.URI
 import java.net.URL
+import java.security.MessageDigest
+import java.util.Locale
 import kotlin.coroutines.coroutineContext
 
 @Serializable
@@ -48,7 +53,8 @@ data class AppUpdateInfo(
     val publishedAt: String,
     val apkFileName: String,
     val apkDownloadUrl: String,
-    val apkSizeBytes: Long
+    val apkSizeBytes: Long,
+    val sha256DownloadUrl: String? = null
 )
 
 sealed class UpdateCheckResult {
@@ -68,6 +74,46 @@ object AppUpdater {
     private const val CONNECT_TIMEOUT_MS = 15_000
     private const val READ_TIMEOUT_MS = 30_000
 
+    private val trustedGitHubHosts = setOf(
+        "github.com",
+        "api.github.com",
+        "githubusercontent.com"
+    )
+
+    internal fun isTrustedGitHubHttpsUrl(urlString: String): Boolean {
+        return try {
+            val uri = URI(urlString.trim())
+            if (!uri.scheme.equals("https", ignoreCase = true)) return false
+            val host = uri.host?.lowercase(Locale.US) ?: return false
+            trustedGitHubHosts.any { allowed -> host == allowed || host.endsWith(".$allowed") }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    internal fun parseSha256Hex(rawContent: String): String? {
+        val token = rawContent.trim().split(Regex("""\s+""")).firstOrNull()?.lowercase(Locale.US)
+            ?: return null
+        return if (token.length == 64 && token.all { it in '0'..'9' || it in 'a'..'f' }) {
+            token
+        } else {
+            null
+        }
+    }
+
+    internal fun computeFileSha256(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buf = ByteArray(64 * 1024)
+            while (true) {
+                val read = input.read(buf)
+                if (read == -1) break
+                digest.update(buf, 0, read)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
     suspend fun checkForUpdate(
         repo: String = BuildConfig.GITHUB_REPO,
         currentVersionName: String = BuildConfig.VERSION_NAME,
@@ -77,8 +123,12 @@ object AppUpdater {
             ?: return@withContext UpdateCheckResult.UpToDate(currentVersionName, null)
 
         val apkAsset = release.assets.firstOrNull {
-            it.name.endsWith(".apk", ignoreCase = true) && it.browserDownloadUrl.isNotBlank()
+            it.name.endsWith(".apk", ignoreCase = true) && isTrustedGitHubHttpsUrl(it.browserDownloadUrl)
         } ?: return@withContext UpdateCheckResult.UpToDate(currentVersionName, release.tagName)
+
+        val sha256Asset = release.assets.firstOrNull {
+            it.name.endsWith(".sha256", ignoreCase = true) && isTrustedGitHubHttpsUrl(it.browserDownloadUrl)
+        }
 
         val remoteBuildNumber = VersionComparator.extractBuildNumber(release.tagName, release.body)
         val isNewer = VersionComparator.isRemoteNewer(
@@ -98,7 +148,8 @@ object AppUpdater {
                     publishedAt = release.publishedAt,
                     apkFileName = apkAsset.name,
                     apkDownloadUrl = apkAsset.browserDownloadUrl,
-                    apkSizeBytes = apkAsset.size
+                    apkSizeBytes = apkAsset.size,
+                    sha256DownloadUrl = sha256Asset?.browserDownloadUrl
                 )
             )
         } else {
@@ -111,6 +162,22 @@ object AppUpdater {
         updateInfo: AppUpdateInfo,
         onProgress: (Float) -> Unit
     ): File = withContext(Dispatchers.IO) {
+        if (!isTrustedGitHubHttpsUrl(updateInfo.apkDownloadUrl)) {
+            throw SecurityException("Недоверенный URL обновления")
+        }
+
+        val expectedSha256 = updateInfo.sha256DownloadUrl?.let { shaUrl ->
+            if (!isTrustedGitHubHttpsUrl(shaUrl)) {
+                throw SecurityException("Недоверенный URL контрольной суммы")
+            }
+            val (shaCode, shaBody) = executeGet(shaUrl)
+            if (shaCode !in 200..299) {
+                throw IOException("Не удалось загрузить SHA-256 контрольную сумму (HTTP $shaCode)")
+            }
+            parseSha256Hex(shaBody)
+                ?: throw SecurityException("Повреждённый формат файла SHA-256")
+        }
+
         val updatesDir = File(context.cacheDir, "updates").apply {
             deleteRecursively()
             mkdirs()
@@ -120,7 +187,7 @@ object AppUpdater {
             .ifBlank { "VideoLoader-update.apk" }
         val targetFile = File(updatesDir, safeName)
 
-        val connection = openConnectionFollowingRedirects(updateInfo.apkDownloadUrl)
+        val connection = openTrustedConnectionFollowingRedirects(updateInfo.apkDownloadUrl)
         try {
             val code = connection.responseCode
             if (code !in 200..299) {
@@ -160,6 +227,17 @@ object AppUpdater {
                 throw IOException("Скачанный APK-файл пуст")
             }
 
+            // 1. Verify cryptographic SHA-256 integrity if published with release
+            if (expectedSha256 != null) {
+                val actualSha256 = computeFileSha256(targetFile)
+                if (!actualSha256.equals(expectedSha256, ignoreCase = true)) {
+                    throw SecurityException("Проверка целостности SHA-256 не пройдена — файл отклонён")
+                }
+            }
+
+            // 2. Verify APK package name & cryptographic signing certificate match installed app
+            verifyApkPackageAndSignature(context, targetFile)
+
             onProgress(100f)
             targetFile
         } catch (e: Exception) {
@@ -168,6 +246,49 @@ object AppUpdater {
         } finally {
             connection.disconnect()
         }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun verifyApkPackageAndSignature(context: Context, apkFile: File) {
+        val pm = context.packageManager
+        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            PackageManager.GET_SIGNING_CERTIFICATES
+        } else {
+            PackageManager.GET_SIGNATURES
+        }
+
+        val archiveInfo: PackageInfo = pm.getPackageArchiveInfo(apkFile.absolutePath, flags)
+            ?: throw SecurityException("Файл не является корректным Android APK")
+
+        if (archiveInfo.packageName != context.packageName) {
+            throw SecurityException("Несовпадение packageName в скачанном APK")
+        }
+
+        val installedInfo = pm.getPackageInfo(context.packageName, flags)
+        val installedHashes = extractSignatureSha256Set(installedInfo)
+        val archiveHashes = extractSignatureSha256Set(archiveInfo)
+
+        if (installedHashes.isNotEmpty() && archiveHashes.isNotEmpty() &&
+            installedHashes.intersect(archiveHashes).isEmpty()
+        ) {
+            throw SecurityException("Подпись скачанного APK не совпадает с установленным приложением")
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun extractSignatureSha256Set(info: PackageInfo): Set<String> {
+        val signatures = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            info.signingInfo?.let { si ->
+                if (si.hasMultipleSigners()) si.apkContentsSigners else si.signingCertificateHistory
+            }
+        } else {
+            info.signatures
+        } ?: return emptySet()
+
+        val md = MessageDigest.getInstance("SHA-256")
+        return signatures.map { sig ->
+            md.digest(sig.toByteArray()).joinToString("") { "%02x".format(it) }
+        }.toSet()
     }
 
     fun launchApkInstaller(context: Context, apkFile: File): InstallLaunchResult {
@@ -206,7 +327,6 @@ object AppUpdater {
             return json.decodeFromString<GitHubReleaseDto>(body)
         }
         if (code == 404) {
-            // Fallback: check releases list (in case only prereleases exist or no release yet)
             val listUrl = "https://api.github.com/repos/$repo/releases?per_page=1"
             val (listCode, listBody) = executeGet(listUrl)
             if (listCode == 200 && listBody.isNotBlank()) {
@@ -218,14 +338,7 @@ object AppUpdater {
     }
 
     private fun executeGet(urlString: String): Pair<Int, String> {
-        val conn = (URL(urlString).openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
-            connectTimeout = CONNECT_TIMEOUT_MS
-            readTimeout = READ_TIMEOUT_MS
-            instanceFollowRedirects = true
-            setRequestProperty("Accept", "application/vnd.github+json")
-            setRequestProperty("User-Agent", "VideoLoader-Android/${BuildConfig.VERSION_NAME}")
-        }
+        val conn = openTrustedConnectionFollowingRedirects(urlString)
         return try {
             val code = conn.responseCode
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
@@ -236,14 +349,18 @@ object AppUpdater {
         }
     }
 
-    private fun openConnectionFollowingRedirects(startUrl: String, maxRedirects: Int = 5): HttpURLConnection {
+    private fun openTrustedConnectionFollowingRedirects(startUrl: String, maxRedirects: Int = 5): HttpURLConnection {
         var currentUrl = startUrl
         repeat(maxRedirects) {
+            if (!isTrustedGitHubHttpsUrl(currentUrl)) {
+                throw SecurityException("Заблокировано перенаправление на недоверенный хост")
+            }
             val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 connectTimeout = CONNECT_TIMEOUT_MS
                 readTimeout = 60_000
                 instanceFollowRedirects = false
+                setRequestProperty("Accept", "application/vnd.github+json")
                 setRequestProperty("User-Agent", "VideoLoader-Android/${BuildConfig.VERSION_NAME}")
             }
             val code = conn.responseCode
@@ -251,13 +368,13 @@ object AppUpdater {
                 val location = conn.getHeaderField("Location")
                 conn.disconnect()
                 if (location.isNullOrBlank()) {
-                    throw IOException("Пустой redirect Location при скачивании APK")
+                    throw IOException("Пустой redirect Location при скачивании")
                 }
                 currentUrl = URL(URL(currentUrl), location).toString()
             } else {
                 return conn
             }
         }
-        throw IOException("Слишком много перенаправлений при скачивании APK")
+        throw IOException("Слишком много перенаправлений при скачивании")
     }
 }
