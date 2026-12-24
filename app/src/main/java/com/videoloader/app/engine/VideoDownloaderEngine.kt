@@ -555,6 +555,7 @@ class VideoDownloaderEngine(private val appContext: Context) {
         return buildBaseRequest(url, platform, profile, cookiesFile).apply {
             addOption("-o", File(stagingDir, "media.%(ext)s").absolutePath)
             addOption("--newline")
+            addOption("--progress")
             addOption("--no-check-formats")
             addOption("--no-simulate")
             addOption("--print", "before_dl:$TITLE_PREFIX%(title)s")

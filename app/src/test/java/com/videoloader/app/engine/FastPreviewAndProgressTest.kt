@@ -53,4 +53,25 @@ class FastPreviewAndProgressTest {
         assertTrue(parsed.statusText.contains("48%"))
         assertTrue(parsed.statusText.contains("3.85MiB/s"))
     }
+
+    @Test
+    fun parsesYtDlpPercentAndHlsFragmentsFromRawLineWhenRawProgressMissing() {
+        val parsedDirect = ProgressParser.parse(
+            rawProgress = -1f,
+            rawEtaSeconds = 0L,
+            rawLine = "[download]  63.7% of   85.00MiB at    6.10MiB/s ETA 00:05"
+        )
+        assertEquals(63.7f, parsedDirect.progressPercent, 0.01f)
+        assertTrue(parsedDirect.statusText.contains("63%"))
+        assertTrue(parsedDirect.statusText.contains("6.10MiB/s"))
+        assertTrue(parsedDirect.statusText.contains("00:05"))
+
+        val parsedFrag = ProgressParser.parse(
+            rawProgress = -1f,
+            rawEtaSeconds = 0L,
+            rawLine = "[download]  Unknown % of ~ 12.00MiB at 2.00MiB/s (frag 12/40)"
+        )
+        assertEquals(30f, parsedFrag.progressPercent, 0.1f)
+        assertTrue(parsedFrag.statusText.contains("30%"))
+    }
 }

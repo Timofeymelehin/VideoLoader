@@ -761,13 +761,21 @@ private fun ActiveDownloadCard(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
-                if (state.progressPercent >= 0f) {
-                    Spacer(Modifier.width(8.dp))
+                Spacer(Modifier.width(8.dp))
+                Surface(
+                    color = MaterialTheme.colorScheme.primary,
+                    shape = RoundedCornerShape(8.dp)
+                ) {
                     Text(
-                        text = "${state.progressPercent.toInt()}%",
-                        style = MaterialTheme.typography.titleSmall,
+                        text = if (state.progressPercent >= 0f) {
+                            "${state.progressPercent.toInt()}%"
+                        } else {
+                            "..."
+                        },
+                        style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary
+                        color = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                     )
                 }
             }
