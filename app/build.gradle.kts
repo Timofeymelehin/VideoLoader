@@ -34,17 +34,18 @@ android {
 
     defaultConfig {
         applicationId = "com.videoloader.app"
-        minSdk = 24
-        targetSdk = 35
-        versionCode = 5
-        versionName = "1.4.0"
+        minSdk = 26
+        targetSdk = 36
+        versionCode = 6
+        versionName = "1.4.1"
 
         buildConfigField("String", "GITHUB_REPO", "\"Timofeymelehin/VideoLoader\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
+        // Modern Android phones are 64-bit ARM; drops unused x86/x86_64/armeabi-v7a (~153 MB saved)
         ndk {
-            abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64")
+            abiFilters += listOf("arm64-v8a")
         }
     }
 
