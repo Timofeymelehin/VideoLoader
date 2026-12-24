@@ -408,13 +408,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         detectedPlatform = preview.platform
                     )
                 }
-            } catch (e: Exception) {
-                val is403 = isAccessOr403Error(e)
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                val ex = if (t is Exception) t else RuntimeException(t.message ?: t.javaClass.simpleName, t)
+                val is403 = isAccessOr403Error(ex)
                 _uiState.update {
                     it.copy(
                         isLoadingInfo = false,
                         is403Error = is403,
-                        errorMessage = formatUserFriendlyError(e)
+                        errorMessage = formatUserFriendlyError(ex)
                     )
                 }
             }
@@ -518,14 +520,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         snackbarMessage = "Загрузка отменена"
                     )
                 }
-            } catch (e: Exception) {
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
                 val wasCancelled = _uiState.value.activeDownload == null
-                val is403 = !wasCancelled && isAccessOr403Error(e)
+                val ex = if (t is Exception) t else RuntimeException(t.message ?: t.javaClass.simpleName, t)
+                val is403 = !wasCancelled && isAccessOr403Error(ex)
                 _uiState.update {
                     it.copy(
                         activeDownload = null,
                         is403Error = is403,
-                        errorMessage = if (wasCancelled) null else formatUserFriendlyError(e),
+                        errorMessage = if (wasCancelled) null else formatUserFriendlyError(ex),
                         snackbarMessage = if (wasCancelled) "Загрузка отменена" else null
                     )
                 }

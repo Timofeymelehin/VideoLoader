@@ -178,13 +178,16 @@ class VideoDownloaderEngine(private val appContext: Context) {
                                 )
 
                                 YoutubeDL.getInstance().execute(request, processId) { progress, etaInSeconds, line ->
-                                    if (line.startsWith(TITLE_PREFIX)) {
-                                        val parsed = line.removePrefix(TITLE_PREFIX).trim()
-                                        if (parsed.isNotEmpty() && parsed != "NA") {
-                                            printedTitle = parsed
+                                    runCatching {
+                                        val safeLine = line ?: ""
+                                        if (safeLine.startsWith(TITLE_PREFIX)) {
+                                            val parsed = safeLine.removePrefix(TITLE_PREFIX).trim()
+                                            if (parsed.isNotEmpty() && parsed != "NA") {
+                                                printedTitle = parsed
+                                            }
+                                        } else {
+                                            onProgress(progress, etaInSeconds, safeLine)
                                         }
-                                    } else {
-                                        onProgress(progress, etaInSeconds, line)
                                     }
                                 }
                                 succeeded = true
@@ -203,8 +206,9 @@ class VideoDownloaderEngine(private val appContext: Context) {
                     runProfiles(profiles)
 
                     // Only if all profiles failed with 403/extractor issue, update yt-dlp once and retry best safe profile
-                    if (!succeeded && !updatedThisSession && lastError != null &&
-                        isHttp403OrExtractorError(lastError!!)
+                    val err = lastError
+                    if (!succeeded && !updatedThisSession && err != null &&
+                        isHttp403OrExtractorError(err)
                     ) {
                         triedEngineUpdate = true
                         onProgress(-1f, 0L, "Обновляю движок yt-dlp...")
