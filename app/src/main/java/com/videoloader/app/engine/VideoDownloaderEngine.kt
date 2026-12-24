@@ -155,6 +155,7 @@ class VideoDownloaderEngine(private val appContext: Context) {
             var lastError: Exception? = null
             var succeeded = false
             var printedTitle: String? = null
+            var actualQualityLabel: String? = null
             var triedEngineUpdate = false
 
             try {
@@ -180,10 +181,30 @@ class VideoDownloaderEngine(private val appContext: Context) {
                                 YoutubeDL.getInstance().execute(request, processId) { progress, etaInSeconds, line ->
                                     runCatching {
                                         val safeLine = line ?: ""
-                                        if (safeLine.startsWith(TITLE_PREFIX)) {
-                                            val parsed = safeLine.removePrefix(TITLE_PREFIX).trim()
-                                            if (parsed.isNotEmpty() && parsed != "NA") {
-                                                printedTitle = parsed
+                                        if (safeLine.startsWith(META_PREFIX)) {
+                                            val parts = safeLine.removePrefix(META_PREFIX).split("|", limit = 3)
+                                            val heightStr = parts.getOrNull(0)?.trim().orEmpty()
+                                            val vcodecStr = parts.getOrNull(1)?.trim().orEmpty()
+                                            val titleStr = parts.getOrNull(2)?.trim().orEmpty()
+                                            if (titleStr.isNotEmpty() && titleStr != "NA") {
+                                                printedTitle = titleStr
+                                            }
+                                            if (!quality.isAudioOnly) {
+                                                val h = heightStr.toIntOrNull()
+                                                if (h != null && h > 0) {
+                                                    val codecLabel = when {
+                                                        vcodecStr.startsWith("av01") -> "AV1"
+                                                        vcodecStr.startsWith("vp9") || vcodecStr.startsWith("vp09") -> "VP9"
+                                                        vcodecStr.startsWith("avc") || vcodecStr.startsWith("h264") -> "H.264"
+                                                        vcodecStr.startsWith("hev") || vcodecStr.startsWith("hvc") -> "HEVC"
+                                                        else -> ""
+                                                    }
+                                                    actualQualityLabel = if (codecLabel.isNotEmpty()) {
+                                                        "${h}p $codecLabel"
+                                                    } else {
+                                                        "${h}p"
+                                                    }
+                                                }
                                             }
                                         } else {
                                             onProgress(progress, etaInSeconds, safeLine)
@@ -255,7 +276,7 @@ class VideoDownloaderEngine(private val appContext: Context) {
                     id = UUID.randomUUID().toString(),
                     title = resolvedTitle,
                     platformName = platform.displayName,
-                    qualityLabel = quality.label,
+                    qualityLabel = actualQualityLabel ?: quality.label,
                     isAudioOnly = quality.isAudioOnly,
                     fileName = saved.fileName,
                     contentUri = saved.contentUri.toString(),
@@ -558,7 +579,7 @@ class VideoDownloaderEngine(private val appContext: Context) {
             addOption("--progress")
             addOption("--no-check-formats")
             addOption("--no-simulate")
-            addOption("--print", "before_dl:$TITLE_PREFIX%(title)s")
+            addOption("--print", "before_dl:$META_PREFIX%(height)s|%(vcodec)s|%(title)s")
             addOption("--no-mtime")
             addOption("--retries", profile.retries.toString())
             addOption("--fragment-retries", profile.retries.toString())
@@ -574,12 +595,18 @@ class VideoDownloaderEngine(private val appContext: Context) {
                 )
             }
 
+            // Never fall back to `best[ext=mp4]` first because on YouTube it matches 360p (itag 18)!
             val selector = if (profile.useFallbackFormat) {
-                if (quality.isAudioOnly) "bestaudio/best" else "best[ext=mp4]/bestvideo+bestaudio/best"
+                if (quality.isAudioOnly) "bestaudio/best" else "bestvideo+bestaudio/best"
             } else {
                 quality.formatSelector
             }
             addOption("-f", selector)
+
+            if (!quality.isAudioOnly && !quality.preferMp4Container) {
+                // Prioritize highest resolution, framerate, sharp VP9/AV1 codec, and highest bitrate
+                addOption("-S", "res,fps,vcodec:vp9,av01,h264,br")
+            }
 
             if (quality.isAudioOnly) {
                 addOption("-x")
@@ -624,7 +651,7 @@ class VideoDownloaderEngine(private val appContext: Context) {
     companion object {
         private const val PREFS_NAME = "videoloader_engine_prefs"
         private const val KEY_LAST_UPDATE_MS = "last_ytdlp_update_ms"
-        private const val TITLE_PREFIX = "__VL_TITLE__:"
+        private const val META_PREFIX = "__VL_META__:"
         private const val CHROME_USER_AGENT =
             "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
     }

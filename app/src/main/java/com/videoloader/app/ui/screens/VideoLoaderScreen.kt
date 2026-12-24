@@ -859,7 +859,7 @@ private fun CompletedDownloadCard(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "${item.fileName} • ${PlatformDetector.formatFileSize(item.fileSizeBytes)}",
+                        text = "${item.qualityLabel} • ${item.fileName} • ${PlatformDetector.formatFileSize(item.fileSizeBytes)}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 2,
