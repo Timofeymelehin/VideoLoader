@@ -22,42 +22,63 @@ enum class DownloadQuality(
     val label: String,
     val subtitle: String,
     val isAudioOnly: Boolean,
+    val preferMp4Container: Boolean,
     val formatSelector: String
 ) {
     BEST(
         label = "Макс.",
-        subtitle = "Лучшее качество",
+        subtitle = "Настоящий макс. (до 4K/8K)",
         isAudioOnly = false,
-        formatSelector = "bestvideo[vcodec^=avc1]+bestaudio[acodec^=mp4a]/bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/bestvideo+bestaudio/best"
+        preferMp4Container = false,
+        formatSelector = "bestvideo+bestaudio[acodec^=mp4a]/bestvideo+bestaudio/best"
+    ),
+    P2160(
+        label = "4K",
+        subtitle = "Ultra HD 2160p (VP9/AV1)",
+        isAudioOnly = false,
+        preferMp4Container = false,
+        formatSelector = "bestvideo[height<=2160]+bestaudio[acodec^=mp4a]/bestvideo[height<=2160]+bestaudio/best[height<=2160]/best"
+    ),
+    P1440(
+        label = "2K",
+        subtitle = "Quad HD 1440p (VP9/AV1)",
+        isAudioOnly = false,
+        preferMp4Container = false,
+        formatSelector = "bestvideo[height<=1440]+bestaudio[acodec^=mp4a]/bestvideo[height<=1440]+bestaudio/best[height<=1440]/best"
     ),
     P1080(
         label = "1080p",
-        subtitle = "Full HD",
+        subtitle = "Full HD (MP4)",
         isAudioOnly = false,
+        preferMp4Container = true,
         formatSelector = "bestvideo[height<=1080][vcodec^=avc1]+bestaudio[acodec^=mp4a]/bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/best[height<=1080][ext=mp4]/bestvideo[height<=1080]+bestaudio/best[height<=1080]/best"
     ),
     P720(
         label = "720p",
-        subtitle = "HD",
+        subtitle = "HD (MP4)",
         isAudioOnly = false,
+        preferMp4Container = true,
         formatSelector = "bestvideo[height<=720][vcodec^=avc1]+bestaudio[acodec^=mp4a]/best[height<=720][ext=mp4]/bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=720]+bestaudio/best[height<=720]/best"
     ),
     P480(
         label = "480p",
-        subtitle = "Среднее",
+        subtitle = "Среднее (MP4)",
         isAudioOnly = false,
+        preferMp4Container = true,
         formatSelector = "best[height<=480][ext=mp4]/bestvideo[height<=480][vcodec^=avc1]+bestaudio[acodec^=mp4a]/bestvideo[height<=480]+bestaudio/best[height<=480]/best"
     ),
     P360(
         label = "360p",
-        subtitle = "Эконом",
+        subtitle = "Эконом (MP4)",
         isAudioOnly = false,
+        preferMp4Container = true,
         formatSelector = "best[height<=360][ext=mp4]/bestvideo[height<=360][vcodec^=avc1]+bestaudio[acodec^=mp4a]/bestvideo[height<=360]+bestaudio/best[height<=360]/best"
     ),
     AUDIO_MP3(
         label = "MP3",
         subtitle = "Только аудио",
         isAudioOnly = true,
+        preferMp4Container = false,
         formatSelector = "bestaudio[ext=m4a]/bestaudio/best"
     )
 }

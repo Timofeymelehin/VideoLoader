@@ -585,9 +585,11 @@ class VideoDownloaderEngine(private val appContext: Context) {
                 addOption("-x")
                 addOption("--audio-format", "mp3")
                 addOption("--audio-quality", "0")
-            } else if (profile.forceMp4Container) {
+            } else if (profile.forceMp4Container && quality.preferMp4Container) {
                 addOption("--merge-output-format", "mp4")
             }
+            // For 4K/2K/Max (VP9/AV1) and fallback profiles, let yt-dlp automatically pick
+            // a compatible container (mp4, webm, or mkv) so FFmpeg never fails on VP9/AV1+Opus.
         }
     }
 
