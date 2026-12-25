@@ -139,8 +139,13 @@ class VideoDownloaderEngine(private val appContext: Context) {
                 async { FastPreviewFetcher.tryFetch(url) }
             }
 
-            onProgress(-1f, 0L, "Запуск загрузки (${platform.displayName})...")
+            if (!initialized) {
+                onProgress(-1f, 0L, "Распаковка движка (первый запуск, 10–20 сек)...")
+            } else {
+                onProgress(-1f, 0L, "Подключение к ${platform.displayName}...")
+            }
             ensureInitialized()
+            onProgress(-1f, 0L, "Поиск видеопотоков (${platform.displayName})...")
 
             val stagingDir = File(appContext.cacheDir, "dl_$processId").apply {
                 deleteRecursively()
@@ -357,11 +362,12 @@ class VideoDownloaderEngine(private val appContext: Context) {
     private data class RequestProfile(
         val label: String,
         val youtubePlayerClients: String? = null,
+        val useRemoteEjs: Boolean = false,
         val overrideUserAgent: Boolean = false,
         val forceIpv4: Boolean = false,
         val useAria2c: Boolean = false,
         val concurrentFragments: Int = 4,
-        val socketTimeoutSeconds: Int = 12,
+        val socketTimeoutSeconds: Int = 10,
         val retries: Int = 2,
         val disableCache: Boolean = false,
         val forceMp4Container: Boolean = true,
@@ -382,56 +388,59 @@ class VideoDownloaderEngine(private val appContext: Context) {
         val hlsFragments = if (turboEnabled) 8 else 4
         return when (platform) {
             VideoPlatform.YOUTUBE -> listOf(
-                // Attempt 1: Native yt-dlp default clients + built-in QuickJS/EJS challenge solver
-                // (avoids YouTube's android_vr PO-token 360p-only restriction!)
+                // Attempt 1: Fast native yt-dlp default clients (no blocking GitHub EJS fetch!)
                 RequestProfile(
                     label = "YouTube HD/4K",
                     youtubePlayerClients = null,
+                    useRemoteEjs = false,
                     overrideUserAgent = false,
                     forceIpv4 = false,
                     useAria2c = false,
                     concurrentFragments = hlsFragments,
-                    socketTimeoutSeconds = 15,
-                    retries = 2,
+                    socketTimeoutSeconds = 10,
+                    retries = 1,
                     disableCache = false,
                     forceMp4Container = true
                 ),
-                // Attempt 2: tv client (frequently unlocks 1080p/4K without PO token)
+                // Attempt 2: tv / web_embedded with remote EJS challenge solver (for 4K VP9/AV1)
                 RequestProfile(
-                    label = "YouTube TV",
+                    label = "YouTube TV/EJS",
                     youtubePlayerClients = "tv,web_embedded",
+                    useRemoteEjs = true,
                     overrideUserAgent = false,
                     forceIpv4 = false,
                     useAria2c = false,
                     concurrentFragments = 4,
-                    socketTimeoutSeconds = 15,
+                    socketTimeoutSeconds = 12,
                     retries = 2,
                     disableCache = true,
                     forceMp4Container = false
                 ),
-                // Attempt 3: web_safari / mweb with IPv4
+                // Attempt 3: web / mweb with IPv4
                 RequestProfile(
                     label = "YouTube Web/MWeb",
                     youtubePlayerClients = "web,mweb",
+                    useRemoteEjs = false,
                     overrideUserAgent = false,
                     forceIpv4 = true,
                     useAria2c = false,
                     concurrentFragments = 4,
-                    socketTimeoutSeconds = 15,
+                    socketTimeoutSeconds = 12,
                     retries = 2,
                     disableCache = true,
                     forceMp4Container = false
                 ),
-                // Attempt 4: last-resort android_vr / ios (may cap at 360p without PO token)
+                // Attempt 4: last-resort android_vr / ios
                 RequestProfile(
                     label = "YouTube резервный",
                     youtubePlayerClients = "android_vr,ios",
+                    useRemoteEjs = false,
                     overrideUserAgent = false,
                     forceIpv4 = true,
                     useAria2c = false,
                     concurrentFragments = 2,
-                    socketTimeoutSeconds = 20,
-                    retries = 3,
+                    socketTimeoutSeconds = 15,
+                    retries = 2,
                     disableCache = true,
                     forceMp4Container = false,
                     useFallbackFormat = true
@@ -575,7 +584,9 @@ class VideoDownloaderEngine(private val appContext: Context) {
             }
 
             if (platform == VideoPlatform.YOUTUBE) {
-                addOption("--remote-components", "ejs:github")
+                if (profile.useRemoteEjs) {
+                    addOption("--remote-components", "ejs:github")
+                }
                 if (!profile.youtubePlayerClients.isNullOrBlank()) {
                     addOption("--extractor-args", "youtube:player_client=${profile.youtubePlayerClients}")
                 }

@@ -31,7 +31,11 @@ object ProgressParser {
             trimmed.startsWith("Обход") ||
             trimmed.startsWith("Обновляю") ||
             trimmed.startsWith("Запуск") ||
-            trimmed.startsWith("Повторная")
+            trimmed.startsWith("Повторная") ||
+            trimmed.startsWith("Распаковка") ||
+            trimmed.startsWith("Подключение") ||
+            trimmed.startsWith("Поиск") ||
+            trimmed.startsWith("Получено")
         ) {
             return ParsedProgress(rawProgress, rawEtaSeconds, trimmed)
         }
