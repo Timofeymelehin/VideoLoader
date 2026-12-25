@@ -10,4 +10,13 @@
     <cache-path
         name="verified_updates"
         path="updates/" />
+    <external-files-path
+        name="knox_movies"
+        path="Movies/VideoLoader/" />
+    <external-files-path
+        name="knox_music"
+        path="Music/VideoLoader/" />
+    <files-path
+        name="internal_fallback"
+        path="VideoLoader/" />
 </paths>

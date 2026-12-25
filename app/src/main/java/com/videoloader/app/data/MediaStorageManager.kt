@@ -42,9 +42,21 @@ object MediaStorageManager {
         val fileSize = sourceFile.length()
 
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            saveViaMediaStore(context, sourceFile, fileName, mimeType, isAudioOnly, fileSize)
+            // Try public MediaStore first (Movies/Music). Inside Samsung Knox / Secure Folder,
+            // fall back cleanly to Downloads and then app-specific external storage if blocked.
+            runCatching {
+                saveViaMediaStore(context, sourceFile, fileName, mimeType, isAudioOnly, fileSize, useDownloads = false)
+            }.recoverCatching {
+                saveViaMediaStore(context, sourceFile, fileName, mimeType, isAudioOnly, fileSize, useDownloads = true)
+            }.getOrElse {
+                saveViaAppExternalDir(context, sourceFile, safeBase, extension, isAudioOnly, fileSize)
+            }
         } else {
-            saveViaLegacyExternalDir(context, sourceFile, safeBase, extension, mimeType, isAudioOnly, fileSize)
+            runCatching {
+                saveViaLegacyExternalDir(context, sourceFile, safeBase, extension, mimeType, isAudioOnly, fileSize)
+            }.getOrElse {
+                saveViaAppExternalDir(context, sourceFile, safeBase, extension, isAudioOnly, fileSize)
+            }
         }
     }
 
@@ -54,19 +66,21 @@ object MediaStorageManager {
         fileName: String,
         mimeType: String,
         isAudioOnly: Boolean,
-        fileSize: Long
+        fileSize: Long,
+        useDownloads: Boolean
     ): SavedMediaFile {
         val resolver = context.contentResolver
-        val relativeDir = if (isAudioOnly) {
-            "${Environment.DIRECTORY_MUSIC}/$APP_FOLDER"
-        } else {
-            "${Environment.DIRECTORY_MOVIES}/$APP_FOLDER"
+        val relativeDir = when {
+            useDownloads -> "${Environment.DIRECTORY_DOWNLOADS}/$APP_FOLDER"
+            isAudioOnly -> "${Environment.DIRECTORY_MUSIC}/$APP_FOLDER"
+            else -> "${Environment.DIRECTORY_MOVIES}/$APP_FOLDER"
         }
 
-        val collectionUri = if (isAudioOnly) {
-            MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
-        } else {
-            MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+        val collectionUri = when {
+            useDownloads && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q ->
+                MediaStore.Downloads.EXTERNAL_CONTENT_URI
+            isAudioOnly -> MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+            else -> MediaStore.Video.Media.EXTERNAL_CONTENT_URI
         }
 
         val values = ContentValues().apply {
@@ -147,6 +161,44 @@ object MediaStorageManager {
             contentUri = uri,
             fileName = targetFile.name,
             displayLocation = "$baseDirType/$APP_FOLDER",
+            fileSizeBytes = fileSize
+        )
+    }
+
+    private fun saveViaAppExternalDir(
+        context: Context,
+        sourceFile: File,
+        safeBase: String,
+        extension: String,
+        isAudioOnly: Boolean,
+        fileSize: Long
+    ): SavedMediaFile {
+        val baseDirType = if (isAudioOnly) Environment.DIRECTORY_MUSIC else Environment.DIRECTORY_MOVIES
+        val root = context.getExternalFilesDir(baseDirType) ?: context.filesDir
+        val parentDir = File(root, APP_FOLDER)
+        if (!parentDir.exists() && !parentDir.mkdirs()) {
+            throw IOException("Не удалось создать папку для сохранения внутри защищённого контейнера")
+        }
+
+        var targetFile = File(parentDir, "$safeBase.$extension")
+        var counter = 1
+        while (targetFile.exists()) {
+            targetFile = File(parentDir, "${safeBase}_$counter.$extension")
+            counter++
+        }
+
+        sourceFile.copyTo(targetFile, overwrite = true)
+
+        val uri = FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.fileprovider",
+            targetFile
+        )
+
+        return SavedMediaFile(
+            contentUri = uri,
+            fileName = targetFile.name,
+            displayLocation = "Внутри приложения ($APP_FOLDER)",
             fileSizeBytes = fileSize
         )
     }
