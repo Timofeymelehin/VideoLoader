@@ -414,7 +414,8 @@ private fun DownloadTabContent(
                         onClick = onFetchPreview,
                         enabled = !isDownloading && !uiState.isLoadingInfo && uiState.urlInput.isNotBlank(),
                         modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(12.dp)
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
                     ) {
                         if (uiState.isLoadingInfo) {
                             CircularProgressIndicator(
@@ -429,7 +430,11 @@ private fun DownloadTabContent(
                             )
                         }
                         Spacer(Modifier.width(6.dp))
-                        Text("Проверить")
+                        Text(
+                            text = if (uiState.isLoadingInfo) "Поиск..." else "Проверить",
+                            maxLines = 1,
+                            softWrap = false
+                        )
                     }
                 }
             }
@@ -489,7 +494,7 @@ private fun DownloadTabContent(
         if (!isDownloading) {
             Button(
                 onClick = onStartDownload,
-                enabled = uiState.urlInput.isNotBlank() && !uiState.isLoadingInfo,
+                enabled = uiState.urlInput.isNotBlank(),
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(56.dp),

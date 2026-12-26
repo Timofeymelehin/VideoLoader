@@ -91,6 +91,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     )
 
     private var activeDownloadJob: Job? = null
+    private var activePreviewJob: Job? = null
     private var activeAppUpdateJob: Job? = null
     private var lastNotificationUpdateMs: Long = 0L
     private var pendingInstallAfterPermission: File? = null
@@ -388,7 +389,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
-        viewModelScope.launch {
+        activePreviewJob?.cancel()
+        activePreviewJob = viewModelScope.launch {
             _uiState.update {
                 it.copy(
                     urlInput = extracted,
@@ -408,6 +410,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         detectedPlatform = preview.platform
                     )
                 }
+            } catch (_: CancellationException) {
+                _uiState.update { it.copy(isLoadingInfo = false) }
             } catch (t: Throwable) {
                 if (t is CancellationException) throw t
                 val ex = if (t is Exception) t else RuntimeException(t.message ?: t.javaClass.simpleName, t)
@@ -425,6 +429,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun startDownload() {
         if (_uiState.value.activeDownload != null) return
+
+        // Cancel any lingering preview check so it never blocks downloading
+        activePreviewJob?.cancel()
+        activePreviewJob = null
+        _uiState.update { it.copy(isLoadingInfo = false) }
 
         val raw = _uiState.value.urlInput
         val extracted = PlatformDetector.extractUrl(raw)
@@ -592,8 +601,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 "Сайт вернул ошибку 403 (доступ ограничен). Нажмите «Обновить yt-dlp» или войдите на сайт через «Cookies» ниже (для YouTube также проверьте VPN/сеть)."
             msg.contains("Unable to resolve host", ignoreCase = true) ||
                 msg.contains("Failed to resolve", ignoreCase = true) ||
-                msg.contains("Network is unreachable", ignoreCase = true) ->
-                "Нет подключения к интернету или сайт заблокирован в текущей сети."
+                msg.contains("Network is unreachable", ignoreCase = true) ||
+                msg.contains("timed out", ignoreCase = true) ||
+                msg.contains("Таймаут подключения", ignoreCase = true) ->
+                "Нет подключения или истёк таймаут. Если приложение в Samsung Knox / Защищённой папке — включите VPN прямо внутри Защищённой папки."
             msg.contains("Private video", ignoreCase = true) ||
                 msg.contains("This video is private", ignoreCase = true) ||
                 msg.contains("Sign in", ignoreCase = true) ->

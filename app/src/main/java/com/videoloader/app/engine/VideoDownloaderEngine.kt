@@ -17,6 +17,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.io.IOException
 import java.net.URI
@@ -82,40 +83,42 @@ class VideoDownloaderEngine(private val appContext: Context) {
         // 1. Instant HTTP preview (~0.2-0.5s) without launching Python/yt-dlp
         FastPreviewFetcher.tryFetch(url)?.let { return@withContext it }
 
-        // 2. Fallback to yt-dlp metadata extraction
-        ensureInitialized()
-        val profiles = buildRequestProfiles(url, platform, turboEnabled = false)
-        var lastError: Exception? = null
+        // 2. Fallback to a SINGLE fast yt-dlp metadata check with a hard 12s timeout
+        // so the "Проверить" button never spins for 60+ seconds (e.g. without VPN in Knox).
+        val fastProfile = buildRequestProfiles(url, platform, turboEnabled = false)
+            .first()
+            .copy(socketTimeoutSeconds = 8, retries = 1)
 
-        CookieStorageManager.withEphemeralCookiesFile(appContext) { cookiesFile ->
-            for (profile in profiles) {
-                try {
-                    val request = buildBaseRequest(url, platform, profile, cookiesFile).apply {
-                        addOption("--no-check-formats")
-                    }
-                    val info = YoutubeDL.getInstance().getInfo(request)
-                    val title = info.title?.takeIf { it.isNotBlank() } ?: "Видео (${platform.displayName})"
-                    val uploader = info.uploader?.takeIf { it.isNotBlank() } ?: platform.displayName
-                    val duration = info.duration.toLong().coerceAtLeast(0L)
-
-                    return@withEphemeralCookiesFile VideoPreview(
-                        url = url,
-                        title = title,
-                        uploader = uploader,
-                        durationSeconds = duration,
-                        thumbnailUrl = info.thumbnail,
-                        platform = platform,
-                        extractor = info.extractor ?: platform.displayName
-                    )
-                } catch (e: Exception) {
-                    lastError = e
-                    if (!isRetryableError(e)) break
+        val fallbackPreview = withTimeoutOrNull(12_000L) {
+            ensureInitialized()
+            CookieStorageManager.withEphemeralCookiesFile(appContext) { cookiesFile ->
+                val request = buildBaseRequest(url, platform, fastProfile, cookiesFile).apply {
+                    addOption("--no-check-formats")
                 }
-            }
-            null
-        }?.let { return@withContext it }
+                val info = YoutubeDL.getInstance().getInfo(request)
+                val title = info.title?.takeIf { it.isNotBlank() } ?: "Видео (${platform.displayName})"
+                val uploader = info.uploader?.takeIf { it.isNotBlank() } ?: platform.displayName
+                val duration = info.duration.toLong().coerceAtLeast(0L)
 
-        throw lastError ?: IOException("Не удалось получить информацию о видео")
+                VideoPreview(
+                    url = url,
+                    title = title,
+                    uploader = uploader,
+                    durationSeconds = duration,
+                    thumbnailUrl = info.thumbnail,
+                    platform = platform,
+                    extractor = info.extractor ?: platform.displayName
+                )
+            }
+        }
+
+        if (fallbackPreview != null) {
+            return@withContext fallbackPreview
+        }
+
+        throw IOException(
+            "Таймаут подключения к ${platform.displayName}. Если приложение в Samsung Knox / Защищённой папке, проверьте VPN внутри неё."
+        )
     }
 
     suspend fun downloadVideo(

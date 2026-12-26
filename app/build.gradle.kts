@@ -36,8 +36,8 @@ android {
         applicationId = "com.videoloader.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 13
-        versionName = "1.4.8"
+        versionCode = 14
+        versionName = "1.4.9"
 
         buildConfigField("String", "GITHUB_REPO", "\"Timofeymelehin/VideoLoader\"")
 
