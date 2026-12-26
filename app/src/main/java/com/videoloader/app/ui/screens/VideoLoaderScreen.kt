@@ -552,6 +552,23 @@ private fun DownloadTabContent(
                         )
                     }
 
+                    uiState.errorTechnicalDetails?.let { details ->
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.55f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = details,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(8.dp),
+                                maxLines = 4,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
                     if (uiState.is403Error) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),

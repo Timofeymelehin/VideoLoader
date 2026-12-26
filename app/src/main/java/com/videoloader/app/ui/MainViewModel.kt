@@ -62,6 +62,7 @@ data class MainUiState(
     val hasSavedCookies: Boolean = false,
     val is403Error: Boolean = false,
     val errorMessage: String? = null,
+    val errorTechnicalDetails: String? = null,
     val snackbarMessage: String? = null,
     val updateState: AppUpdateUiState = AppUpdateUiState()
 )
@@ -112,6 +113,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 detectedPlatform = platform,
                 videoPreview = if (keepPreview) state.videoPreview else null,
                 errorMessage = null,
+                errorTechnicalDetails = null,
                 is403Error = false
             )
         }
@@ -133,6 +135,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 detectedPlatform = null,
                 videoPreview = null,
                 errorMessage = null,
+                errorTechnicalDetails = null,
                 is403Error = false
             )
         }
@@ -147,6 +150,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             it.copy(
                 hasSavedCookies = CookieStorageManager.hasSavedCookies(app),
                 errorMessage = null,
+                errorTechnicalDetails = null,
                 is403Error = false,
                 snackbarMessage = if (savedCount > 0) {
                     "Сохранено cookies: $savedCount. Попробуйте скачать снова"
@@ -397,6 +401,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     detectedPlatform = PlatformDetector.detectPlatform(extracted),
                     isLoadingInfo = true,
                     errorMessage = null,
+                    errorTechnicalDetails = null,
                     is403Error = false
                 )
             }
@@ -420,7 +425,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     it.copy(
                         isLoadingInfo = false,
                         is403Error = is403,
-                        errorMessage = formatUserFriendlyError(ex)
+                        errorMessage = formatUserFriendlyError(ex),
+                        errorTechnicalDetails = extractTechnicalDetails(ex)
                     )
                 }
             }
@@ -459,6 +465,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     urlInput = extracted,
                     detectedPlatform = platform,
                     errorMessage = null,
+                    errorTechnicalDetails = null,
                     is403Error = false,
                     lastCompletedItem = null,
                     activeDownload = DownloadProgressState(
@@ -539,6 +546,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         activeDownload = null,
                         is403Error = is403,
                         errorMessage = if (wasCancelled) null else formatUserFriendlyError(ex),
+                        errorTechnicalDetails = if (wasCancelled) null else extractTechnicalDetails(ex),
                         snackbarMessage = if (wasCancelled) "Загрузка отменена" else null
                     )
                 }
@@ -592,6 +600,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             msg.contains("Sign in", ignoreCase = true) ||
             msg.contains("bot", ignoreCase = true) ||
             msg.contains("Private video", ignoreCase = true)
+    }
+
+    private fun extractTechnicalDetails(e: Exception): String {
+        val raw = e.message?.trim().orEmpty()
+        if (raw.isBlank()) return e.javaClass.simpleName
+        val relevantLines = raw.lines()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .takeLast(3)
+            .joinToString("\n")
+        return "${e.javaClass.simpleName}: ${relevantLines.take(260)}"
     }
 
     private fun formatUserFriendlyError(e: Exception): String {
