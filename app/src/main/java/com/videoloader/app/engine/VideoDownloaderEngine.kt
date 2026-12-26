@@ -416,17 +416,17 @@ class VideoDownloaderEngine(private val appContext: Context) {
                     disableCache = false,
                     forceMp4Container = true
                 ),
-                // Attempt 2: tv / web_embedded with remote EJS challenge solver (for 4K VP9/AV1)
+                // Attempt 2: tv / web_embedded (uses bundled QuickJS without hanging on GitHub)
                 RequestProfile(
-                    label = "YouTube TV/EJS",
+                    label = "YouTube TV",
                     youtubePlayerClients = "tv,web_embedded",
-                    useRemoteEjs = true,
+                    useRemoteEjs = false,
                     overrideUserAgent = false,
                     forceIpv4 = false,
                     useAria2c = false,
                     concurrentFragments = 4,
-                    socketTimeoutSeconds = 12,
-                    retries = 2,
+                    socketTimeoutSeconds = 10,
+                    retries = 1,
                     disableCache = true,
                     forceMp4Container = false
                 ),
